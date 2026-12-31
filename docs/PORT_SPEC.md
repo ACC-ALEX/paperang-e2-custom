@@ -9,9 +9,9 @@
 | 专题领域 | 单一真源文档 | 覆盖内容 |
 |---|---|---|
 | 系统架构与子系统 | [DESIGN.md](DESIGN.md) | 任务模型、启动顺序、刷新与页内合并 GC、深睡隔离、电池滤波、OTA 原理 |
-| 屏显文案与版式 | [COPY_DECK.md](COPY_DECK.md) | 禁止词表、白名单、19 屏与 2 浮窗逐字文案及底栏居中精确像素宽 |
+| 屏显文案与版式 | [COPY_DECK.md](COPY_DECK.md) | 禁止词表、白名单、37 屏（核心 29 + 8 应用子页）与 4 浮窗逐字文案及底栏居中精确像素宽 |
 | 按键与交互行为 | [KEYMAP.md](KEYMAP.md) | 五键 GPIO 映射、350 ms 多击门、逐屏键位矩阵、1 秒长按解锁与恢复护栏 |
-| BLE 与 OTA 协议 | [PROTOCOL.md](PROTOCOL.md) | GATT 服务、300 ms 主广播、`0x10..0x44`/`0xDD`、动态槽扩展与 `0x50..0x54` OTA |
+| BLE 与 OTA 协议 | [PROTOCOL.md](PROTOCOL.md) | GATT 服务、100 ms 主广播（`MP_BLE_ADV_ITVL=160`）、`0x10..0x44`/`0xDD`、动态槽扩展与 `0x50..0x54` OTA |
 | 构建、刷入与验证 | [BUILD.md](BUILD.md) | 固件和 Android App 构建、蓝牙刷入流程、串口安全红线与 `sim/run.sh --check` |
 | 历史调研与逆向 | [FLASH_DUMP_FINDINGS.md](FLASH_DUMP_FINDINGS.md)、[E2_VS_E2S_FIRMWARE_DIFF.md](E2_VS_E2S_FIRMWARE_DIFF.md) | 8 MiB Flash 分区测绘、E2 与 E2S 二进制对比与 E2 黑屏排查实录 |
 
@@ -94,7 +94,7 @@
 
 ## 6. 源码模块所有权、启动顺序与验证门槛
 
-- **源文件与组件**：`firmware/e2_e2s_mp/main/CMakeLists.txt` 显式列出 11 个源文件（`main.c`、`mp_app.c`、`mp_ui.c`、`mp_hints.c`、`mp_page.c`、`mp_ble.c`、`mp_store.c`、`mp_font.c`、`mp_backlight.c`、`mp_ota.c`、`mp_toc.c`），全部依赖均收敛至本工程 `components/` 下的 8 个本地内聚组件（`common`、`text`、`display`、`storage`、`input`、`power`、`recovery`、`e2s_epd`），不依赖任何外部组件仓库。
+- **源文件与组件**：`firmware/e2_e2s_mp/main/CMakeLists.txt` 显式列出 15 个源文件（`main.c`、`mp_app.c`、`mp_apps.c`、`mp_ui.c`、`mp_hints.c`、`mp_page.c`、`mp_ble.c`、`mp_store.c`、`mp_font.c`、`mp_backlight.c`、`mp_clock_hw.c`、`mp_ota.c`、`mp_toc.c`、`mp_custom.c`、`mp_audio.c`），全部依赖均收敛至本工程 `components/` 下的 8 个本地内聚组件（`common`、`text`、`display`、`storage`、`input`、`power`、`recovery`、`e2s_epd`），不依赖任何外部组件仓库。
 - **真实启动序列（`main.c`）**：
   1. `mp_app_early_wake_check()`（先清深睡 PAD 保持并过滤误触或处理插电唤醒）；
   2. `mp_settings_defaults()` 与 `mp_stats_defaults()`；
@@ -107,4 +107,4 @@
   cd firmware/e2_e2s_mp
   sh sim/run.sh --check
   ```
-  预期全部通过：**30 帧** UI 黄金哈希校验、**390 条**文案检查（11 个文件）、**21 个** ASan/UBSan 全链路固件回归用例（`sim_fw_regress`）以及 **6 个**真实 EPD 驱动协议回归用例（`sim_epd_regress`）。
+  预期全部通过：**33 帧** UI 黄金哈希校验、**846 条**文案检查（15 个文件）、**28 个** ASan/UBSan 全链路固件回归用例（`sim_fw_regress`）以及 **5 个**真实 EPD 驱动协议回归用例（`sim_epd_regress`）。

@@ -21,18 +21,21 @@
 - **纯渲染与纯分页解耦**：`mp_ui.c` 仅接收只读的 `mp_ui_state_t` 与帧缓冲，不读取文件系统、时钟或按键；`mp_page.c` 仅做字节测算；`mp_store.c` 不接触界面或蓝牙。
 - **低功耗与深睡架构**：启用 CPU 40 到 240 MHz 动态调频（DFS）、FreeRTOS Tickless Idle 自动轻睡与外部 32.768 kHz 晶振持续走时；锁屏无蓝牙或低电低于 3% 时关闭射频、隔离 SDMMC 与 EPD 引脚、使屏幕进入硬件深睡并调用 `esp_deep_sleep_start()`，长按确认键 `○` 满 1 秒即可恢复现场。
 
-### 1.3 19 个屏幕与 2 个叠加浮窗
+### 1.3 37 个屏幕与 4 个叠加浮窗
 
-`mp_screen_t` 共定义 19 个页面（`MP_SCREEN_COUNT == 19`），外加两个可叠加浮窗（`bl_popup` 与 `charge_popup`）：
+`mp_screen_t` 共定义 37 个页面（核心 29 屏 + 8 个应用子页，`MP_SCREEN_COUNT == 37`），外加四个可叠加浮窗（`vol_popup`、`bl_popup`、`charge_popup` 与时钟模式确认 `clock_prompt`；`bl_popup` 仅保留渲染实现，不再有按键入口）：
 
 ```
-主视图（6 个）：CLOCK  SELECT  READ  SETTINGS  ABOUT  LOCK
-状态与提示（5 个）：EMPTY  ERROR  RESTORE  NO_LOCK_IMG  LOW_BATT
-工具与配置（8 个）：BOOK_INFO  TOC  TOC_EMPTY  JUMP  DELETE  TIME_SET  TIME_DONE  BACKLIGHT
+核心 29 屏：CLOCK SELECT READ SETTINGS ABOUT STORAGE LOCK EMPTY ERROR RESTORE
+            BOOK_INFO TOC TOC_EMPTY JUMP DELETE TIME_SET TIME_DONE NO_LOCK_IMG
+            BACKLIGHT LOW_BATT READ_STATS HOME VOCAB_BOOKS VOCAB_STUDY
+            VOCAB_SUMMARY MUSIC_LIST MUSIC_PLAY WP_SETTING CLOCK_SETTING
+应用子页（8 个）：APPS_GRID APP_CALENDAR APP_CLOCK APP_FILES APP_CALC
+                  APP_STOPWATCH APP_COUNTDAY APP_MEMO
 ```
 
 - **公共架构复用**：除 `MP_SCREEN_LOCK` 与 `MP_SCREEN_LOW_BATT` 整屏无状态栏和底栏之外，其余 17 个页面共用同一套状态栏、18 px 顶部边界与居中底栏规则（`MP_SCREEN_READ` 将底栏区域让位于 2 px 阅读进度条）。
-- **机型背光自适应**：`mp_backlight.c` 开机探测 I2C 地址 `0x45` 的 AW2023 芯片（核对芯片 ID `0x09`，SDA=GPIO35，SCL=GPIO18）。探测成功时（Paperang E2S）启用 **背光** 设置项、4 档 PWM（`{0, 5, 20, 35}`）以及常规屏长按胶囊菜单键 `▭` 弹出的快捷背光浮窗 `bl_popup`；探测失败时（Paperang E2）立即释放 I2C 总线，自动隐藏背光相关入口与浮窗手势，**关于** 页显示 `Miaopaper E2`。
+- **机型背光自适应**：`mp_backlight.c` 开机探测 I2C 地址 `0x45` 的 AW2023 芯片（核对芯片 ID `0x09`，SDA=GPIO35，SCL=GPIO18）。探测成功时（Paperang E2S）启用 **背光** 设置项与 4 档 PWM（`{0, 5, 20, 35}`）；探测失败时（Paperang E2）立即释放 I2C 总线，自动隐藏背光相关入口，**关于** 页显示 `Paperang E2`。常规屏长按胶囊菜单键 `▭`（0.7 s）现统一呼出全局音量浮窗 `vol_popup`，旧快捷背光浮窗 `bl_popup` 仅保留渲染实现，不再有按键入口。
 - **低电保护与充电浮窗**：未充电且经滤波连续确认电量低于 3% 时，系统刷出 `MP_SCREEN_LOW_BATT` 后立即进入深睡关机；插入充电线时在屏幕中央叠加展示 5 秒 `charge_popup`（竖版动态填充电池加闪电图标），并支持在深睡状态下通过 GPIO5 插电硬件唤醒直接弹出。
 
 ---
@@ -52,12 +55,13 @@
 		└── 显示与电源硬件层：components/display、components/e2s_epd、components/power、mp_backlight.c
 ```
 
-### 2.2 `main/` 11 个源文件职责与边界
+### 2.2 `main/` 15 个源文件职责与边界
 
 | 源文件 | 核心职责 | 禁止跨越的边界 |
 |---|---|---|
 | `main.c` | 深睡早检、平台外设初始化、按设置条件启动 BLE、配置 DFS 与自动轻睡 | 运行期业务逻辑、文件业务操作 |
-| `mp_app.c` | 19 屏状态机、五键归约、BLE 请求分发、刷新原语、OTG 调度与深睡收尾 | 直接操作显存像素点位或旁路底层读取 Flash |
+| `mp_app.c` | 37 屏状态机（核心 29 屏 + 8 应用子页分发）、五键归约、BLE 请求分发、刷新原语、OTG 调度与深睡收尾 | 直接操作显存像素点位或旁路底层读取 Flash |
+| `mp_apps.c` | 应用网格与 8 个子应用（日历、时钟/倒计时、文件管理、计算器、秒表、倒数日、备忘录）的状态、渲染与按键 | 访问 BLE 请求、绕过 `mp_store_*` 写 `/sdcard/mp` |
 | `mp_ui.c` | 250×122 1 bpp 界面与浮窗渲染、状态栏、列表、阅读正文、统计锁屏页 | 访问 SD 文件、系统 RTC 或按键硬件 |
 | `mp_hints.c` | 5 枚 14×14 无框键帽位图、逐屏底栏文案表与水平居中计算 | 维护任何页面状态 |
 | `mp_page.c` | 5 行正文折行测量、GB2312 双字节保护、16 深上一页栈与百分比定位 | 像素绘制或刷屏调用 |
@@ -97,7 +101,7 @@
 
 ### 4.1 视图模型与画布栅格
 
-`mp_ui_state_t`（`main/mp_ui.h`）统一封装公共栏与各页面专有字段：列表 `row[MP_UI_ROW_CAP]` 容量为 5 项（适配书籍信息 5 按钮），`row_count`、`sel` 与 `scroll` 均采用 `uint16_t`（支持最大 2,048 章节索引）；额外提供 `battery_valid`、`bl_level`、`bl_popup` 与 `charge_popup` 状态标志。`mp_ui_render()` 依次绘制清屏、状态栏（视页面开关）、正文区、居中底栏（未设 `hide_hints` 时）、快捷背光浮窗以及充电浮窗（`MP_SCREEN_LOCK` 亦可叠加充电浮窗）。
+`mp_ui_state_t`（`main/mp_ui.h`）统一封装公共栏与各页面专有字段：列表 `row[MP_UI_ROW_CAP]` 容量为 5 项（适配书籍信息 5 按钮），`row_count`、`sel` 与 `scroll` 均采用 `uint16_t`（支持最大 2,048 章节索引）；额外提供 `battery_valid`、`bl_level`、`vol_popup`、`vol_level`、`bl_popup`、`charge_popup`、`about_page`、`sec`、`clock_prompt` 状态标志。`mp_ui_render()` 依次绘制清屏，对 8 个应用子页直接委派 `mp_apps_render()`（保留音量/充电浮窗），其余页面绘制状态栏（视页面开关）、正文区、居中底栏（未设 `hide_hints` 时）、全局音量浮窗、背光浮窗以及充电浮窗，最后叠加时钟模式确认 `clock_prompt`（`MP_SCREEN_LOCK` 亦可叠加充电浮窗）。
 
 可见画布坐标系为 `250×122`（`y=0..121`，行跨度 32 B，共 3,904 B，bit 1 表示白色，与原版 Miaopaper 的 128 行高画布用 `MP_Y(y) = y - 6` 换算对齐）：
 
@@ -112,17 +116,16 @@ y=104..121 底栏：文字顶 y=105，14×14 键帽 y=106..119，全组水平居
 
 - **状态栏时间与中段**：`CLOCK`、`TOC`、`JUMP`、`TIME_SET`、`RESTORE` 的 `time_valid=0`；其中 `TOC` 借助 `mid` 居中显示当前章节进度 `%u/%u`，`TIME_SET` 借助 `mid` 居中显示步骤 `1/5` 到 `5/5`。
 - **电池与充电标识**：外壳宽 `26×13` 加右侧 `2×5` 正极帽，内腔 `22×9` 按电量比例从左向右填充实心黑芯并居中绘制反色 `5×7` 电量数字；充电时在电池外壳左侧 2 px 间隙处绘制 **6×11 小闪电图标**（`bolt_icon_small`）。
-- **自适应设置页与书库列表**：列表每屏显示 4 行（行顶 `20+21i`），选中行使用 `x=6` 起高 20 px 微圆角反色高亮条，总行数大于 4 时在右侧 `x=243` 绘制滚动条。**设置** 页共 7 行（E2S）或 6 行（E2，隐藏 **背光**）：**蓝牙**（26×12 胶囊开关）、**锁屏**（1、2、3 或 5 分钟，默认 3 分钟）、**锁屏展示**（阅读数据或锁屏图）、**背光**（关、1 档、2 档或 3 档）、**时间设置**、**关于** 与 **恢复原厂固件**；无不可选的灰色占位行（存储空间显示已移至 **关于** 页以 `MB` 展示）。
+- **自适应设置页与书库列表**：列表每屏显示 4 行（行顶 `20+21i`），选中行使用 `x=6` 起高 20 px 微圆角反色高亮条，总行数大于 4 时在右侧 `x=243` 绘制滚动条。**设置** 页为运行时动态列表（E2S 最多 14 行、E2 最多 13 行，蓝牙关闭时再隐藏“蓝牙启用时间”）：**壁纸设定(10张)**、**时间样式(5款)**、**时钟模式**、**小说字号**、**阅读方向**、**锁屏**、**蓝牙**（26×12 胶囊开关）、**[蓝牙启用时间（仅蓝牙开启）]**、**[背光（仅 E2S）]**、**时间设置**、**阅读统计**、**存储**、**关于** 与 **恢复原厂固件**；无不可选的灰色占位行。
 
 ### 4.3 阅读、工具页与锁屏页面特征
 
 - **书籍信息页（`MP_SCREEN_BOOK_INFO`）**：状态栏左侧显示书名，正文首行以 `\t` 三栏均分 `字数`、`进度` 与 `大小`，`y=41` 画分隔点线，下方排布 **5 按钮 2+3 圆角网格**（上排 2 颗 `114×22` 在 `x=8/128, y=47`：目录、跳转；下排 3 颗 `74×22` 在 `x=8/88/168, y=75`：重置进度、返回书库、删除本书；默认选中下标 0 **目录**）。
 - **消息与状态图标**：24×20 翻开书本用于 **空书库（`EMPTY`）** 与 **未识别到章节（`TOC_EMPTY`）**；24×20 警告三角用于 **错误页（`ERROR`）**；20×20 圆形感叹号用于 **恢复原厂确认（`RESTORE`）**、**删除确认（`DELETE`）** 与 **未上传锁屏图（`NO_LOCK_IMG`）**；20×20 圆形对勾用于 **设置完成（`TIME_DONE`）**（`y=49`）与 **恢复切换成功**（图标在 `(115,39)`，文案在 `y=65` 与 `y=85`）。
-- **三种锁屏展示模式**：
-  1. `MP_LOCK_MODE_STATS`（默认）：12×14 迷你锁头与 **已锁定**、上下水平点线与中轴竖点线、`Inter_Num_26` 双栏显示 **阅读分钟** 与 **阅读字数**、底部居中 **长按[○]解锁**；
-  2. `MP_LOCK_MODE_IMAGE`：从 4,000 B 位图逐像素裁剪源坐标 `y=6..127` 直接贴合到 `0..121`，不叠加任何文字；
-  3. `MP_LOCK_MODE_PROMPT`：纯锁图下短按 `○` 或按其他键弹出 10 秒解锁提示（20×22 锁图标在 `(115,28)`，文字在 `y=58`）。
-  无论处于哪种锁屏态，持续按住 `○` 满 2 秒即刻解锁；若锁前位于 `READ`、`BOOK_INFO`、`TOC`、`TOC_EMPTY` 或 `JUMP`，则恢复阅读并强制全刷，否则返回时钟主页。
+- **锁屏呈现（`mp_custom_render_lock()`）**：
+  1. 时钟模式关闭：按当前启用壁纸槽绘制 4,000 B 位图（源坐标 `y=6..127` 映射到帧 `0..121`）；空槽显示「空槽 N」占位。短按 `▭` 切换 5 秒表盘，`◀` 在显示表盘时轮换 5 款表盘样式。
+  2. 时钟模式开启：锁屏始终绘制当前 `clock_style` 表盘（不再进入壁纸），每分钟重绘一次、每 10 分钟黑屏全刷一次，且不进入深睡。
+  在两种呈现下，**长按 `▶` 满 1 秒** 解锁，短按 `▭` 切换/确认时间显示，其余键忽略。若锁前位于 `READ`、`BOOK_INFO`、`TOC`、`TOC_EMPTY` 或 `JUMP`，则恢复阅读并强制全刷，否则返回进入锁屏前的页面（默认 **时钟主页**）。
 
 ### 4.4 字体资产与绘制规则
 
@@ -221,4 +224,4 @@ cd firmware/e2_e2s_mp
 sh sim/run.sh --check
 ```
 
-该命令固定串行执行四步验证：30 帧 `mp_ui.c` 和 `mp_hints.c` 黄金像素哈希比对、390 个源码字面量 `tools/check_copy.sh` 文案规则检查、开启 GCC ASan 与 UBSan 的 21 个全链路多进程固件回归用例（`sim_fw_regress`，直接编译 `mp_app.c`、`mp_store.c`、`mp_toc.c`、`mp_ota.c`、`recovery.c`、`power_filter.c`），以及 6 个真实电子纸驱动协议用例（`sim_epd_regress`，覆盖 OED 5×56 B LUT 与 BUSY_N 等待序列及 BOE 无回归）。
+该命令固定串行执行四步验证：33 帧 `mp_ui.c` 和 `mp_hints.c` 黄金像素哈希比对、846 个源码字面量 `tools/check_copy.sh` 文案规则检查、开启 GCC ASan 与 UBSan 的 28 个全链路多进程固件回归用例（`sim_fw_regress`，直接编译 `mp_app.c`、`mp_store.c`、`mp_toc.c`、`mp_ota.c`、`recovery.c`、`power_filter.c`），以及 5 个真实电子纸驱动协议用例（`sim_epd_regress`，覆盖 OED 5×56 B LUT 与 BUSY_N 等待序列及 BOE 无回归）。

@@ -54,6 +54,10 @@
 #ifndef READER_KEY_LONG_MS
 #define READER_KEY_LONG_MS 800
 #endif
+/* 功能键（▭）长按单独提前到 700 ms：用于全局音量浮窗，手感比 1 s 更跟手。 */
+#ifndef READER_KEY_FUNC_LONG_MS
+#define READER_KEY_FUNC_LONG_MS 700
+#endif
 #define READER_KEY_REPEAT_MS 300
 #define READER_KEY_QUEUE_LEN 32
 

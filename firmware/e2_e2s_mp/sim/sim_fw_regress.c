@@ -327,7 +327,7 @@ static void setup_dual_slot_flash(unsigned running_slot, uint32_t ota_seq_s0,
     sim_hal_flash_set_otadata(0, ota_seq_s0, ESP_OTA_IMG_UNDEFINED);
     sim_hal_flash_set_otadata(1, ota_seq_s1, ESP_OTA_IMG_UNDEFINED);
     sim_hal_flash_set_running_slot(running_slot);
-    sim_hal_flash_set_app_desc("miaopaper_e2_e2s", "1.2.0", "Nov 27 2026", "04:00:00");
+    sim_hal_flash_set_app_desc("miaopaper_e2_e2s", "2.1.7", "Nov 27 2026", "04:00:00");
 }
 
 /* ------------------------------------------------------------------ *
@@ -348,7 +348,7 @@ static void test_t01_boot_about_and_hw_adapt(void)
 
     sim_hal_init();
     sim_hal_set_backlight_hw(true);
-    sim_hal_flash_set_app_desc("miaopaper_e2_e2s", "1.2.0", "Nov  7 2026", "08:09:10");
+    sim_hal_flash_set_app_desc("miaopaper_e2_e2s", "2.1.7", "Nov  7 2026", "08:09:10");
 
     mp_app_boot();
     CHECK_EQ_U(mp_app_state.screen, MP_SCREEN_CLOCK);
@@ -372,9 +372,9 @@ static void test_t01_boot_about_and_hw_adapt(void)
     CHECK_EQ_U(mp_app_state.screen, MP_SCREEN_ABOUT);
     CHECK(mp_app_view(&ui));
     CHECK_EQ_U(ui.about_lines, 4u);
-    CHECK(strcmp(ui.about_line[0].text, "Miaopaper E2S") == 0);
-    CHECK(strcmp(ui.about_line[1].text, "固件 1.2.0") == 0);
-    CHECK(strcmp(ui.about_line[2].text, "构建 2026-11-07") == 0);
+    CHECK(strcmp(ui.about_line[0].text, "Paperang E2S") == 0);
+    CHECK(strcmp(ui.about_line[1].text, "固件 2.1.7") == 0);
+    CHECK(strcmp(ui.about_line[2].text, "构建 2027-1-1") == 0);
     CHECK(strstr(ui.about_line[3].text, "存储 ") != NULL);
     CHECK_EQ_U(sim_hal_display_padding_violations(), 0u);
     sim_hal_shutdown();
@@ -1596,7 +1596,7 @@ static void test_t12_ota_security_rejections(void)
     /* 8) 若当前运行槽为原厂 project_name，绝不允许自刷写 */
     sim_hal_flash_set_app_desc("paperang_e2", "1.3.739", "Nov 27 2026", "04:00:00");
     CHECK_EQ_U(mp_ota_begin((uint32_t)img_len, sha, 80, true, false), MP_ST_BAD_PARAM);
-    sim_hal_flash_set_app_desc("miaopaper_e2_e2s", "1.2.0", "Nov 27 2026", "04:00:00");
+    sim_hal_flash_set_app_desc("miaopaper_e2_e2s", "2.1.7", "Nov 27 2026", "04:00:00");
 
     /* 9) BLE 0x54 中止会话恢复正常态 */
     sim_hal_set_battery(80, 4000, true, false);

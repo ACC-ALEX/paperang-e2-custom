@@ -1,6 +1,6 @@
 # E2 与 E2S 第三方固件开发经验参考
 
-本文总结在 Paperang E2 和 Paperang E2S（ESP32-S3，8 MiB Flash）上开发自定义阅读固件的实战经验。内容综合了早期原型工程 `badapple`（ESP-IDF v5.4.4）在原厂硬件链路探索期间踩过的底层陷阱，以及当前主线工程 `miaopaper_e2_e2s`（ESP-IDF v6.1.1，版本 `1.2.2`）在双面板兼容、射频复开自愈与原生原地自更新上的定型方案。
+本文总结在 Paperang E2 和 Paperang E2S（ESP32-S3，8 MiB Flash）上开发自定义阅读固件的实战经验。内容综合了早期原型工程 `badapple`（ESP-IDF v5.4.4）在原厂硬件链路探索期间踩过的底层陷阱，以及当前主线工程 `miaopaper_e2_e2s`（ESP-IDF v6.1.1，版本 `2.1.7`）在双面板兼容、射频复开自愈与原生原地自更新上的定型方案。
 
 ## 1. 最核心的十条安全与稳定性准则
 
@@ -52,7 +52,7 @@
 ### 4.1 冷启动 PHY 校准与关后再开射频自愈
 
 1. **NVS PHY 读取边界与蓝牙开启期 PM 策略**：由于绝对禁止初始化或改写原厂 NVS 分区，`CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE` 常保持关闭状态。ESP32-S3 在关闭 `CONFIG_PM_SLP_IRAM_OPT` 时，Auto Light Sleep 的退出开销约 `8.6 ms`，而 BLE Modem Sleep 的定时唤醒提前量仅 `1.8 ms`，二者并存会导致深睡唤醒或轻睡重启蓝牙后射频唤醒失步哑火；同时打开 `CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP` 也会引发轻睡后重开蓝牙 PHY/I2C 外设异常。因此固件对齐原厂 `1.3.739` 关闭 `CONFIG_BT_CTRL_MODEM_SLEEP` 与 `CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP`，使蓝牙按需开启期间（最多 2–10 分钟）由控制器持有 `btLS` 与应用侧 `mp_ble_run`（禁轻睡 + CPU 240 MHz）锁共同稳定射频与协议栈运行，并同步控制原厂蓝牙使能脚 `GPIO3`（开启前置高稳态 10 ms、关闭后置低 10 ms）且在二次拉起后显式固化 `+9 dBm`（`ESP_PWR_LVL_P9`）发射功率；蓝牙关闭时彻底卸载协议栈并释放全部 PM 锁，随后 10 秒自动切入 Deep Sleep 保持微安级待机功耗。
-2. **ESP32-S3 彻底停栈后的 PHY 恢复（`v1.2.2` / `v1.3` 修复）**：在 ESP-IDF v6.1.1 上，如果关闭蓝牙时执行了 `nimble_port_stop()`、`nimble_port_deinit()` 并停掉了 BT 控制器与 Modem 电源域，再次调用 `mp_ble_start()` 时常出现广播虽返回 0 但空中无信号发出的故障。根因在于控制器关闭释放了 PHY 数字寄存器备份缓冲区且 ESP32-S3 漏调 `phy_init_flag()`，导致重新拉起 Modem 时未重建频点表与寄存器基线。定型解决方案（见 `main/mp_ble.c`）：
+2. **ESP32-S3 彻底停栈后的 PHY 恢复（`v2.1.7` / `v1.3` 修复）**：在 ESP-IDF v6.1.1 上，如果关闭蓝牙时执行了 `nimble_port_stop()`、`nimble_port_deinit()` 并停掉了 BT 控制器与 Modem 电源域，再次调用 `mp_ble_start()` 时常出现广播虽返回 0 但空中无信号发出的故障。根因在于控制器关闭释放了 PHY 数字寄存器备份缓冲区且 ESP32-S3 漏调 `phy_init_flag()`，导致重新拉起 Modem 时未重建频点表与寄存器基线。定型解决方案（见 `main/mp_ble.c`）：
    - 首次初始化阶段调用 `esp_phy_modem_init(SLEEP_MODEM_BT)` 钉住 84 B PHY 数字寄存器备份缓冲区；
    - 每次 `mp_ble_stop()` 停控并关闭 Modem 后对称调用 `ble_svc_gatt_deinit()` 与 `phy_init_flag()` 重置就绪标记，使下次重新上电时先重建 RF 频点表并恢复 21 个 PHY 数字寄存器；
    - 在启停与初始化关键期持有 `ESP_PM_CPU_FREQ_MAX`（240 MHz）与 `ESP_PM_NO_LIGHT_SLEEP` 锁，同步等待超时时间放宽至 `3000 ms` 并严格核对底层 `ble_gap_adv_active()` 真实态，未拉起即完整回滚并报错；

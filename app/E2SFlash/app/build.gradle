@@ -19,7 +19,7 @@ android {
         minSdk 26
         targetSdk 34
         versionCode 45
-        versionName "1.5.5-custom"
+        versionName "2.1.7"
     }
     signingConfigs {
         release {

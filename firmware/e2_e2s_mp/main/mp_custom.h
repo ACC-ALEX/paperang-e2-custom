@@ -1,12 +1,12 @@
 #pragma once
-/* mp_custom.h — 定制四合一核心模块（四卡片桌面 / 原版手感背单词 / 静态省电音乐 / 3槽壁纸 / 5款时钟表盘）。
+/* mp_custom.h — 定制四合一核心模块（四卡片桌面 / 原版手感背单词 / 静态省电音乐 / 10槽壁纸 / 5款时钟表盘）。
  *
  * 与模拟器 sim_os.js 1:1 对齐：
  *   - 主桌面：四卡片【单词】【小说】【音乐】【设置】
  *   - 背单词：看英想中 / 看中想英强反白区分 + 胶囊键发音 + 左右翻例句 + 点○/×揭晓解释 + 长按○/×改判 + 长按左键退出
- *   - 小说：10/12/14px 三档点阵字号 + 圆键下一页 / 叉键上一页 / 左右键调字号 / 胶囊键退出
- *   - 音乐：SD 卡曲库（.wav/.ima）+ 纯静态零动图省电黑胶界面（零逐秒刷屏）
- *   - 锁屏：3 张壁纸槽 + 5 款时钟表盘（极简大字 / 壁纸悬浮卡 / 复古电子表 / 国风书斋历 / 极客仪表盘）
+ *   - 小说：10/12/14px 三档点阵字号 + ◀/▶ 上一页/下一页 / ○ 短按增大字号、长按书籍信息 / × 缩小字号 / ▭ 退出
+ *   - 音乐：SD 卡曲库（.wav/.ima）+ 省电黑胶界面（进度条每 5 秒局刷；◀ 后退 3s / ▶ 快进 5s）
+ *   - 锁屏：10 个空壁纸槽（无内置图）+ 5 款时钟表盘（极简大字 / 壁纸悬浮卡 / 复古电子表 / 国风书斋历 / 极客仪表盘）
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -19,7 +19,7 @@ typedef struct {
     /* 主桌面四卡片：0=单词 1=小说 2=音乐 3=设置 */
     uint8_t home_sel;
 
-    /* 3 槽壁纸与 5 款时钟表盘 */
+    /* 10 槽壁纸与 5 款时钟表盘 */
     uint8_t wp_preview_slot;     /* 0..2 */
     uint8_t clock_preview_style; /* 0..4 */
     uint8_t lock_show_time;      /* 锁屏下短按右键 -> 1 显示时间，超时或再按回壁纸 */
@@ -39,12 +39,14 @@ typedef struct {
     uint16_t vocab_known_cnt;
     uint16_t vocab_wrong_cnt;
 
-    /* 音乐播放器状态（纯静态零动图省电） */
+    /* 音乐播放器状态（进度条每 5 秒局刷） */
     uint8_t music_sel;
     uint8_t music_idx;
     uint8_t music_playing;
-    uint8_t music_volume;        /* 0..100, 步进 10 */
+    uint8_t music_volume;        /* 0..100, 5% 步进 */
     uint8_t music_mode;          /* 0=列表循环 1=单曲循环 2=随机播放 */
+    uint32_t music_pos_ms;       /* 当前曲目进度（暂停/恢复用） */
+    uint32_t music_total_ms;     /* 当前曲目总时长 */
 
     /* 锁屏前所在屏幕，用于长按右键解锁精准恢复 */
     uint8_t lock_prev_screen;
@@ -68,6 +70,7 @@ const char *mp_custom_vocab_current_word(void);
 /* 音乐曲目信息、播放与删除 */
 uint8_t mp_custom_music_count(void);
 void mp_custom_music_play_idx(uint8_t idx);
+void mp_custom_music_play_idx_at(uint8_t idx, uint32_t start_ms);
 bool mp_custom_music_delete_idx(uint8_t idx);
 bool mp_custom_vocab_delete_idx(uint8_t book_sel);
 

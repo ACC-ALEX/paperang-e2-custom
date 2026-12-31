@@ -190,6 +190,7 @@ class MainActivity : ComponentActivity() {
     private val bookDraft = mutableStateOf<PreparedBook?>(null)
     private val bookTitle = mutableStateOf("")
     private val lockDraft = mutableStateOf<LockImageDraft?>(null)
+    private val lockSlot = mutableStateOf(1)
     private val lockEditor = mutableStateOf<LockEditorSession?>(null)
     private val stockProbeSummary = mutableStateOf<String?>(null)
     private val scanning = mutableStateOf(false)
@@ -220,6 +221,14 @@ class MainActivity : ComponentActivity() {
 
     private val pickVocab = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) startUploadCustomMedia(uri, isVocab = true)
+    }
+
+    private val pickMemo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) startUploadText(uri, ReaderTransfer.DIR_MEMO, "备忘录")
+    }
+
+    private val pickCountday = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) startUploadText(uri, ReaderTransfer.DIR_COUNTDAY, "倒数日")
     }
 
     private val pickVisualImage = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -315,6 +324,7 @@ class MainActivity : ComponentActivity() {
                         book = bookDraft.value,
                         bookTitle = bookTitle.value,
                         lockDraft = lockDraft.value,
+                        lockSlot = lockSlot.value,
                         stockProbeSummary = stockProbeSummary.value,
                         onExportLog = { exportAndShareLogs(versionLabel) },
                         onSelectTab = { next ->
@@ -359,6 +369,9 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSendLockImage = { startSendLockImage() },
+                        onSelectLockSlot = { lockSlot.value = it },
+                        onPickMemo = { launchDocumentPicker(pickMemo, arrayOf("text/*", "*/*")) },
+                        onPickCountday = { launchDocumentPicker(pickCountday, arrayOf("text/*", "*/*")) },
                         onProbeStock = { launchDocumentPicker(pickAudio, arrayOf("audio/*", "*/*")) },
                         onDumpStockBin = { launchDocumentPicker(pickVocab, arrayOf("text/*", "*/*")) },
                         onCancel = {
@@ -697,10 +710,11 @@ class MainActivity : ComponentActivity() {
                 applicationContext,
                 dev.device,
                 payload,
+                lockSlot.value,
             ) { title, detail, progress ->
                 stage(title = title, detail = detail, progress = progress)
             }
-            UiState(title = "锁屏图已更新", tone = Tone.SUCCESS)
+            UiState(title = "锁屏图已更新", detail = "已写入壁纸槽 ${lockSlot.value} / 10", tone = Tone.SUCCESS)
         }
     }
 
@@ -938,6 +952,41 @@ class MainActivity : ComponentActivity() {
                     detail = doneMsg,
                     tone = Tone.SUCCESS,
                 )
+            }
+        }
+    }
+
+    private fun startUploadText(uri: Uri, dirId: Int, label: String) {
+        withPermissions {
+            val selected = target.value
+            if (selected == null || selected.model != DeviceModel.READER) {
+                state.value = UiState(
+                    title = "请先连接 MPP_E2S",
+                    detail = "在 E2【设置】中打开蓝牙，重新扫描并选中 MPP_E2S 后再上传",
+                    tone = Tone.WARNING,
+                )
+                return@withPermissions
+            }
+            if (!working.compareAndSet(false, true)) return@withPermissions
+            launch(if (dirId == ReaderTransfer.DIR_MEMO) "E2-MEMO" else "E2-COUNTDAY") {
+                val origName = displayName(uri, if (dirId == ReaderTransfer.DIR_MEMO) "memo.txt" else "countday.txt")
+                val safeName = if (origName.lowercase().endsWith(".txt")) origName else "$origName.txt"
+                stage("读取${label}文件…", safeName)
+                val raw = readUriBytes(uri, 1024 * 1024)
+                if (raw.isEmpty()) throw IOException("文件内容为空")
+                ReaderTransfer.uploadCustomFile(
+                    applicationContext,
+                    selected.device,
+                    dirId,
+                    safeName,
+                    raw,
+                    "上传$label",
+                ) { title, detail, progress ->
+                    stage(title = title, detail = detail, progress = progress)
+                }
+                val doneMsg = "$label已保存：$safeName (${(raw.size + 1023) / 1024} KB)"
+                main.post { stockProbeSummary.value = doneMsg }
+                UiState(title = "${label}上传成功", detail = doneMsg, tone = Tone.SUCCESS)
             }
         }
     }
@@ -1416,6 +1465,7 @@ private fun ToolboxScreen(
     book: PreparedBook?,
     bookTitle: String,
     lockDraft: LockImageDraft?,
+    lockSlot: Int,
     stockProbeSummary: String?,
     onExportLog: () -> Unit,
     onSelectTab: (AppTab) -> Unit,
@@ -1431,6 +1481,9 @@ private fun ToolboxScreen(
     onPickLockImage: () -> Unit,
     onEditLockImage: () -> Unit,
     onSendLockImage: () -> Unit,
+    onSelectLockSlot: (Int) -> Unit,
+    onPickMemo: () -> Unit,
+    onPickCountday: () -> Unit,
     onProbeStock: () -> Unit,
     onDumpStockBin: () -> Unit,
     onCancel: () -> Unit,
@@ -1518,11 +1571,19 @@ private fun ToolboxScreen(
                     )
                     LockImageTransferCard(
                         draft = lockDraft,
+                        lockSlot = lockSlot,
                         readerReady = readerTarget != null,
                         busy = state.busy,
                         onPickImage = onPickLockImage,
                         onEditImage = onEditLockImage,
                         onSend = onSendLockImage,
+                        onSelectSlot = onSelectLockSlot,
+                    )
+                    NoteTransferCard(
+                        readerReady = readerTarget != null,
+                        busy = state.busy,
+                        onPickMemo = onPickMemo,
+                        onPickCountday = onPickCountday,
                     )
                     StockProbeCard(
                         summary = stockProbeSummary,
@@ -2392,11 +2453,13 @@ private fun BookTransferCard(
 @Composable
 private fun LockImageTransferCard(
     draft: LockImageDraft?,
+    lockSlot: Int,
     readerReady: Boolean,
     busy: Boolean,
     onPickImage: () -> Unit,
     onEditImage: () -> Unit,
     onSend: () -> Unit,
+    onSelectSlot: (Int) -> Unit,
 ) {
     ToolboxCard(
         leading = {
@@ -2450,11 +2513,72 @@ private fun LockImageTransferCard(
             )
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            SmallOutlinedButton(label = "◀", enabled = !busy, onClick = {
+                onSelectSlot(if (lockSlot <= 1) 10 else lockSlot - 1)
+            })
+            Text(
+                text = "壁纸槽位 $lockSlot / 10（不查询空槽）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SmallOutlinedButton(label = "▶", enabled = !busy, onClick = {
+                onSelectSlot(if (lockSlot >= 10) 1 else lockSlot + 1)
+            })
+        }
+
         PrimaryFullButton(
             label = "设为锁屏图",
             enabled = readerReady && !busy,
             compact = true,
             onClick = onSend,
+        )
+    }
+}
+
+@Composable
+private fun NoteTransferCard(
+    readerReady: Boolean,
+    busy: Boolean,
+    onPickMemo: () -> Unit,
+    onPickCountday: () -> Unit,
+) {
+    ToolboxCard(
+        leading = {
+            CardIconBadge(active = readerReady) { fg ->
+                Text("记", color = fg, style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        title = "备忘录与倒数日",
+        action = {
+            CardActionButton(
+                label = "上传文本",
+                enabled = readerReady && !busy,
+                primary = true,
+                onClick = onPickMemo,
+            )
+        },
+    ) {
+        Text(
+            text = "备忘录：上传 .txt 到 /sdcard/memo/，机内用文件名作标题。\n倒数日：上传 .txt，首行写 YYYY-MM-DD，文件名作事件名。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PrimaryFullButton(
+            label = "上传备忘录 (.txt)",
+            enabled = readerReady && !busy,
+            compact = true,
+            onClick = onPickMemo,
+        )
+        PrimaryFullButton(
+            label = "上传倒数日 (.txt)",
+            enabled = readerReady && !busy,
+            compact = true,
+            onClick = onPickCountday,
         )
     }
 }

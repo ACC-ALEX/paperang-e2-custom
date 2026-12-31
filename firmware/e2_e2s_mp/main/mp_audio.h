@@ -15,8 +15,23 @@ bool mp_audio_init(void);
 /* 播放 SD 卡 16-bit PCM WAV 文件（非阻塞，后台任务播放） */
 bool mp_audio_play_wav(const char *path, bool loop);
 
+/* 从 start_ms 处开始播放（IMA4 从头解码并丢弃前段；WAV 直接定位） */
+bool mp_audio_play_wav_at(const char *path, bool loop, uint32_t start_ms);
+
+/* 探测音频总时长（ms）；支持 IMA4 与 16-bit PCM WAV。 */
+bool mp_audio_probe_duration(const char *path, uint32_t *total_ms);
+
+/* 读取当前播放进度（ms）；返回是否有已知总时长。 */
+bool mp_audio_get_progress(uint32_t *pos_ms, uint32_t *total_ms);
+
+/* 当前音量 0..100 */
+uint8_t mp_audio_get_volume(void);
+
 /* 单词发音：优先尝试 /sdcard/vocab_audio/<word>.wav，否则播清脆双音提示音 */
 void mp_audio_play_word(const char *word);
+
+/* 倒计时/闹钟提示音（loop=true 时持续响铃直到 mp_audio_stop；音量随全局音量） */
+void mp_audio_beep(bool loop);
 
 /* 暂停 / 停止（立刻关 PA_EN 功放并释放 PM 锁，零待机耗电） */
 void mp_audio_stop(void);

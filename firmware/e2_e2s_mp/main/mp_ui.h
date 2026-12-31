@@ -64,6 +64,8 @@
 #define MP_LIST_TOP 20                /* 第 0 行顶；4 行块在 19..103 内居中 */
 #define MP_LIST_STEP 21               /* 20 px 高亮条 + 1 px 间距 */
 #define MP_LIST_ROWS 4                /* 列表可见 4 行 */
+#define MP_ABOUT_MAX_LINES 6          /* 关于页最多 1 标题 + 5 键值行 */
+#define MP_ABOUT_PAGES 2             /* 关于页页数 */
 #define MP_UI_ROW_CAP 5               /* 视图模型行容量（BOOK_INFO 5 按钮） */
 #define MP_SEL_RULE_W 16              /* 兼容旧函数原型保留 */
 #define MP_SEL_RULE_H 1
@@ -179,9 +181,17 @@ typedef enum {
     MP_SCREEN_VOCAB_STUDY,/* 背单词：卡片流（例句翻页 / 改判 / 看中想英） */
     MP_SCREEN_VOCAB_SUMMARY, /* 背单词：本组结算 */
     MP_SCREEN_MUSIC_LIST, /* 音乐：曲库列表 */
-    MP_SCREEN_MUSIC_PLAY, /* 音乐：纯静态零动图省电播放页 */
-    MP_SCREEN_WP_SETTING, /* 设置 -> 壁纸设定（3槽） */
+    MP_SCREEN_MUSIC_PLAY, /* 音乐：省电播放页（进度条每 5 秒局刷） */
+    MP_SCREEN_WP_SETTING, /* 设置 -> 壁纸设定（10槽） */
     MP_SCREEN_CLOCK_SETTING, /* 设置 -> 时间样式（5款表盘） */
+    MP_SCREEN_APPS_GRID,     /* 应用：3x2 应用网格 */
+    MP_SCREEN_APP_CALENDAR,  /* 应用：日历 */
+    MP_SCREEN_APP_CLOCK,     /* 应用：时钟（系统时间 + 倒计时） */
+    MP_SCREEN_APP_FILES,     /* 应用：文件管理 */
+    MP_SCREEN_APP_CALC,      /* 应用：计算器 */
+    MP_SCREEN_APP_STOPWATCH, /* 应用：秒表 */
+    MP_SCREEN_APP_COUNTDAY,  /* 应用：倒数日 */
+    MP_SCREEN_APP_MEMO,      /* 应用：备忘录 */
     MP_SCREEN_COUNT
 } mp_screen_t;
 
@@ -262,7 +272,8 @@ typedef struct {
 
     /* --- about --- */
     uint8_t about_lines;
-    mp_str_t about_line[MP_LIST_ROWS];
+    uint8_t about_page;           /* 关于页当前页 0..MP_ABOUT_PAGES-1 */
+    mp_str_t about_line[MP_ABOUT_MAX_LINES];
 
     /* --- storage --- */
     uint8_t storage_valid;      /* 0 = 存储不可用 */
@@ -290,13 +301,25 @@ typedef struct {
 
     /* --- backlight --- */
     uint8_t bl_level;           /* 背光亮度 0..3（0=关闭） */
-    uint8_t bl_popup;           /* 1 = 居中叠加快捷背光调整浮窗 */
+    uint8_t bl_popup;           /* 1 = 叠加背光浮窗（仅保留模拟器黄金帧，固件无按键入口） */
 
     /* --- charging popup --- */
     uint8_t charge_popup;       /* 1 = 居中叠加充电提示浮窗（插入充电器 5 秒自动消失） */
 
+    /* --- global volume popup --- */
+    uint8_t vol_popup;          /* 1 = 居中叠加全局音量浮窗 */
+    uint8_t vol_level;          /* 0..100 */
+
+    /* --- music player --- */
+    uint8_t music_playing;      /* 1 = 正在播放 */
+    uint8_t music_pos_pct;      /* 0..100 当前曲目进度 */
+
     /* 1 = 不画底栏（恢复成功页 / 时间设置完成页）。 */
     uint8_t hide_hints;
+
+    /* --- apps / clock --- */
+    uint8_t sec;                /* 0..59，时钟 App / 锁屏秒显示 */
+    uint8_t clock_prompt;       /* 1 = 叠加时钟模式确认弹窗 */
 } mp_ui_state_t;
 
 /* 列表滚动（冻结规则）：装得下就不滚；装不下时让选中项尽量贴底。 */
@@ -341,6 +364,8 @@ void mp_ui_jump(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_time_set(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_backlight(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_backlight_popup(uint8_t *fb, const mp_ui_state_t *st);
+void mp_ui_volume_popup(uint8_t *fb, const mp_ui_state_t *st);
+void mp_ui_clock_prompt(uint8_t *fb);
 void mp_ui_charge_popup(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_low_batt(uint8_t *fb);
 void mp_ui_read_stats(uint8_t *fb, const mp_ui_state_t *st);

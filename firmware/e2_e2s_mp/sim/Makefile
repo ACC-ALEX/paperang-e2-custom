@@ -49,6 +49,7 @@ HOST_DEFS := -DTEXT_HOST_BUILD -include stdbool.h
 override CPPFLAGS += -I$(MAIN) -I$(SIM_DIR) \
             -I$(COMPONENTS)/common/include \
             -I$(COMPONENTS)/display/include \
+            -I$(COMPONENTS)/input/include \
             -I$(COMPONENTS)/text/include \
             -I$(COMPONENTS)/text \
             -DSIM_ASSET_DIR_DEFAULT='"$(TEXT_ASSETS)"'
@@ -116,6 +117,9 @@ SRCS := $(SIM_DIR)/sim_main.c \
         $(SIM_DIR)/sim_store.c \
         $(UI_SRC) \
         $(HINTS_SRC) \
+        $(MAIN)/mp_custom.c \
+        $(MAIN)/mp_apps.c \
+        $(SIM_DIR)/sim_custom_stub.c \
         $(MAIN)/mp_font.c \
         $(MAIN)/mp_page.c \
         $(COMPONENTS)/display/gfx.c \

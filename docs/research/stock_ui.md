@@ -1,6 +1,6 @@
 # Paperang E2S 原厂界面考据历史快照（Stock 1.3.739）
 
-本文记录 Paperang E2S 原厂固件 `1.3.739`（LVGL 8.2.0）250×122 墨水屏的界面分区、按键提示、文案结构及图标字体规格，作为本项目交互界面构建的静态考据基准。现行 `miaopaper_e2_e2s` 固件（v1.2.2）的实际页面树与文案标准以 [DESIGN.md](../DESIGN.md) 和 [COPY_DECK.md](../COPY_DECK.md) 为准。
+本文记录 Paperang E2S 原厂固件 `1.3.739`（LVGL 8.2.0）250×122 墨水屏的界面分区、按键提示、文案结构及图标字体规格，作为本项目交互界面构建的静态考据基准。现行 `miaopaper_e2_e2s` 固件（v2.1.7）的实际页面树与文案标准以 [DESIGN.md](../DESIGN.md) 和 [COPY_DECK.md](../COPY_DECK.md) 为准。
 
 本考据仅依赖静态二进制分析完成，无原机屏幕截图或真机实拍对照；所涉样本与拆解脚本（`dump/e2s_flash_8mb_r5.bin`、`tools/fw_ext/seg0_0x3C160020.bin`、`tools/fw_ext/seg3_0x42000020.bin`、`tools/fw_ext/irom.asm`、`tools/fw_dump.py`、`firmware/e2s_re/` 骨架、`firmware/e2_e2s_mp/docs/research/stock_ui_refs/` 参考导出图及 `cn.paperang.mm` 安装包）均仅保留在原始分析工作区，不随本公开仓库分发。
 

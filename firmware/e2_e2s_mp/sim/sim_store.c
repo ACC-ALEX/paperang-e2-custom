@@ -46,9 +46,9 @@ static const uint8_t k_settings_e2_kind[SIM_SETTINGS_E2_ROWS] = {
 
 /* 关于页单屏四行：版本、构建日期与 CMake PROJECT_VER 同步，第 4 行为存储占用。 */
 static const char *const k_about[MP_LIST_ROWS] = {
-    "Miaopaper E2S",
-    "固件 1.2.0",
-    "构建 2026-11-27",
+    "Paperang E2S",
+    "固件 2.1.7",
+    "构建 2027-1-1",
     "存储 12.4/118.5MB",
 };
 
@@ -172,7 +172,7 @@ uint8_t sim_about_lines(uint8_t page, mp_str_t out[MP_LIST_ROWS])
 uint8_t sim_about_e2_lines(mp_str_t out[MP_LIST_ROWS])
 {
     for (uint8_t i = 0; i < MP_LIST_ROWS; i++) {
-        out[i].text = (i == 0) ? "Miaopaper E2" : k_about[i];
+        out[i].text = (i == 0) ? "Paperang E2" : k_about[i];
         out[i].enc = MP_STR_UTF8;
     }
     return MP_LIST_ROWS;

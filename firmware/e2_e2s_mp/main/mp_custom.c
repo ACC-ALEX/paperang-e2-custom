@@ -1,10 +1,10 @@
 /* mp_custom.c — 定制四合一核心模块（纯 C11，零动态堆分配）。
  *
  * 包含：
- *   1. 四卡片主桌面【单词】【小说】【音乐】【设置】
+ *   1. 四卡片主桌面【应用】【小说】【音乐】【设置】
  *   2. 复刻原版手感【单词】模块（看英想中 / 看中想英强反白区分 + 双语例句翻页 + 改判 + 生词本）
- *   3. 纯静态零动图省电【音乐】模块（预留 ES8311/I2S 驱动接口）
- *   4. 固定 3 槽锁屏壁纸（支持 SD 上传 lock/lock1/lock2.bin，空槽自动显示精美内置点阵壁纸）
+ *   3. 省电【音乐】模块（进度条每 5 秒局刷；ES8311/I2S 驱动在 mp_audio.c）
+ *   4. 固定 10 槽锁屏壁纸（SD 上传 lock.bin / lock1..9.bin，空槽显示「空槽 N」占位）
  *   5. 5 款高颜值 1-bit 锁屏时钟表盘（极简大字 / 壁纸悬浮卡 / 复古电子表 / 国风书斋历 / 极客仪表盘）
  *   6. 安全只读探测原厂 OTA 槽与 /sdcard/bk 目录（BLE 0x60..0x62，绝不写入任何字节）
  */
@@ -79,6 +79,12 @@ static dyn_vocab_buf_t s_dyn_bufs[DYN_WORD_MAX];
 static mp_vocab_word_t s_dyn_views[DYN_WORD_MAX];
 static uint8_t s_dyn_cnt;
 
+/* 当前词书的学习进度位图（bit i = 第 i 个已加载词条）。 */
+static uint32_t s_vocab_key;
+static uint32_t s_vocab_known;
+static uint32_t s_vocab_wrong;
+static uint32_t vocab_path_key(const char *path);
+
 static bool has_ext_ci(const char *name, const char *ext)
 {
     size_t nl = strlen(name), el = strlen(ext);
@@ -120,6 +126,28 @@ static bool dir_has_files(const char *dir_path)
     return found;
 }
 
+/* 原厂词书槽 /sdcard/bk/bk0、bk1：老固件按目录识别，若实际是普通文件同样接受。 */
+static bool stock_book_present(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    if (S_ISREG(st.st_mode)) return st.st_size > 0;
+    if (S_ISDIR(st.st_mode)) return dir_has_files(path);
+    return false;
+}
+
+static bool stock_scan_skip_ext(const char *name)
+{
+    static const char *const k_skip[] = {
+        ".mp3", ".wav", ".ima", ".m4a", ".aac", ".ogg", ".flac",
+        ".ttf", ".otf", ".png", ".jpg", ".jpeg", ".bmp", ".gif",
+    };
+    for (size_t i = 0; i < sizeof(k_skip) / sizeof(k_skip[0]); i++) {
+        if (has_ext_ci(name, k_skip[i])) return true;
+    }
+    return false;
+}
+
 void mp_custom_rescan_media(void)
 {
     s_sd_music_cnt = 0;
@@ -153,11 +181,11 @@ void mp_custom_rescan_media(void)
         }
         closedir(dv);
     }
-    /* 2) 自动识别原厂词书目录 /sdcard/bk/bk0 与 /sdcard/bk/bk1 */
+    /* 2) 自动识别原厂词书 /sdcard/bk/bk0 与 /sdcard/bk/bk1（文件或目录均可） */
     static const char *const k_bk_dirs[2] = { "/sdcard/bk/bk0", "/sdcard/bk/bk1" };
     static const char *const k_bk_labels[2] = { "原厂词书 1 (bk0)", "原厂词书 2 (bk1)" };
     for (int i = 0; i < 2 && s_sd_vocab_cnt < SD_VOCAB_BOOK_MAX; i++) {
-        if (dir_has_files(k_bk_dirs[i])) {
+        if (stock_book_present(k_bk_dirs[i])) {
             snprintf(s_sd_vocab[s_sd_vocab_cnt].name, sizeof(s_sd_vocab[0].name), "%s", k_bk_labels[i]);
             snprintf(s_sd_vocab[s_sd_vocab_cnt].path, sizeof(s_sd_vocab[0].path), "%s", k_bk_dirs[i]);
             s_sd_vocab[s_sd_vocab_cnt].is_stock_dir = 1;
@@ -237,80 +265,91 @@ static bool is_ascii_word(const char *s, size_t len)
     return (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z');
 }
 
-/* 从原厂 /sdcard/bk/bk0 或 bk1 目录中扫描提取可读 UTF-8 单词与中文释义 */
-static uint8_t load_vocab_stock_dir(const char *dir_path)
+/* 从一段原始数据中提取相邻的英文词条与 UTF-8 中文释义块，追加到 s_dyn_bufs。 */
+static void scan_vocab_blob(const uint8_t *buf, size_t got)
 {
-    s_dyn_cnt = 0;
-    DIR *d = opendir(dir_path);
-    if (!d) return 0;
-    char fpath[128] = {0};
-    struct dirent *ent;
-    size_t best_sz = 0;
-    while ((ent = readdir(d)) != NULL) {
-        if (ent->d_name[0] == '.') continue;
-        char cand[128];
-        snprintf(cand, sizeof(cand), "%.32s/%.80s", dir_path, ent->d_name);
-        struct stat st;
-        if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size > best_sz) {
-            best_sz = (size_t)st.st_size;
-            copy_str(fpath, sizeof(fpath), cand);
-        }
-    }
-    closedir(d);
-    if (!fpath[0]) return 0;
-
-    FILE *fp = fopen(fpath, "rb");
-    if (!fp) return 0;
-    static uint8_t s_scan_buf[16384];
-    size_t got = fread(s_scan_buf, 1, sizeof(s_scan_buf) - 1u, fp);
-    fclose(fp);
-    s_scan_buf[got] = 0;
-
-    /* 提取相邻的英文词条与 UTF-8 中文释义块 */
     size_t i = 0;
     while (i + 4 < got && s_dyn_cnt < DYN_WORD_MAX) {
-        if (!((s_scan_buf[i] >= 'a' && s_scan_buf[i] <= 'z') ||
-              (s_scan_buf[i] >= 'A' && s_scan_buf[i] <= 'Z'))) {
+        if (!((buf[i] >= 'a' && buf[i] <= 'z') ||
+              (buf[i] >= 'A' && buf[i] <= 'Z'))) {
             i++;
             continue;
         }
         size_t ws = i;
-        while (i < got && ((s_scan_buf[i] >= 'a' && s_scan_buf[i] <= 'z') ||
-                           (s_scan_buf[i] >= 'A' && s_scan_buf[i] <= 'Z') ||
-                           s_scan_buf[i] == '-' || s_scan_buf[i] == '\'')) {
+        while (i < got && ((buf[i] >= 'a' && buf[i] <= 'z') ||
+                           (buf[i] >= 'A' && buf[i] <= 'Z') ||
+                           buf[i] == '-' || buf[i] == '\'')) {
             i++;
         }
         size_t wlen = i - ws;
-        if (!is_ascii_word((const char *)(s_scan_buf + ws), wlen)) continue;
+        if (!is_ascii_word((const char *)(buf + ws), wlen)) continue;
         /* 向后 160 字节内查找 UTF-8 中文释义（0xE4..0xE9 开头） */
         size_t lim = (i + 160 < got) ? (i + 160) : got;
         size_t zs = 0;
         for (size_t j = i; j + 2 < lim; j++) {
-            if (s_scan_buf[j] >= 0xE4u && s_scan_buf[j] <= 0xE9u &&
-                (s_scan_buf[j + 1] & 0xC0u) == 0x80u && (s_scan_buf[j + 2] & 0xC0u) == 0x80u) {
+            if (buf[j] >= 0xE4u && buf[j] <= 0xE9u &&
+                (buf[j + 1] & 0xC0u) == 0x80u && (buf[j + 2] & 0xC0u) == 0x80u) {
                 zs = j;
                 break;
             }
         }
         if (zs == 0) continue;
         size_t ze = zs;
-        while (ze < lim && ze - zs < 56 && s_scan_buf[ze] >= 0x20u) ze++;
+        while (ze < lim && ze - zs < 56 && buf[ze] >= 0x20u) ze++;
         if (ze <= zs) continue;
 
         dyn_vocab_buf_t *b = &s_dyn_bufs[s_dyn_cnt];
         memset(b, 0, sizeof(*b));
         if (wlen >= sizeof(b->word)) wlen = sizeof(b->word) - 1u;
-        memcpy(b->word, s_scan_buf + ws, wlen);
+        memcpy(b->word, buf + ws, wlen);
         b->word[wlen] = '\0';
         snprintf(b->phon, sizeof(b->phon), "/原厂词库/");
         size_t zlen = ze - zs;
         if (zlen >= sizeof(b->zh)) zlen = sizeof(b->zh) - 1u;
-        memcpy(b->zh, s_scan_buf + zs, zlen);
+        memcpy(b->zh, buf + zs, zlen);
         b->zh[zlen] = '\0';
         bind_dyn_view(s_dyn_cnt);
         s_dyn_cnt++;
         i = ze;
     }
+}
+
+static void scan_vocab_file(const char *path)
+{
+    static uint8_t s_scan_buf[16384];
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return;
+    size_t got = fread(s_scan_buf, 1, sizeof(s_scan_buf) - 1u, fp);
+    fclose(fp);
+    s_scan_buf[got] = 0;
+    scan_vocab_blob(s_scan_buf, got);
+}
+
+/* 原厂词书：bk0/bk1 既可能是普通文件，也可能是包含若干文件的目录。 */
+static uint8_t load_vocab_stock_path(const char *path)
+{
+    s_dyn_cnt = 0;
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    if (S_ISREG(st.st_mode)) {
+        scan_vocab_file(path);
+        return s_dyn_cnt;
+    }
+    if (!S_ISDIR(st.st_mode)) return 0;
+
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && s_dyn_cnt < DYN_WORD_MAX) {
+        if (ent->d_name[0] == '.') continue;
+        if (stock_scan_skip_ext(ent->d_name)) continue;
+        char cand[160];
+        snprintf(cand, sizeof(cand), "%.48s/%.80s", path, ent->d_name);
+        struct stat fst;
+        if (stat(cand, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_size <= 0) continue;
+        scan_vocab_file(cand);
+    }
+    closedir(d);
     return s_dyn_cnt;
 }
 
@@ -336,12 +375,6 @@ static const char *const k_music_modes[3] = {
     "列表循环",
     "单曲循环",
     "随机播放",
-};
-
-static const char *const k_wp_names[MP_WP_SLOT_COUNT] = {
-    "远山落日",
-    "水墨波纹",
-    "静心书签",
 };
 
 /* ================================================================== *
@@ -535,7 +568,8 @@ static int draw_wrapped_utf8(uint8_t *fb, int x, int y, const char *s,
 void mp_custom_init(void)
 {
     memset(&mp_custom, 0, sizeof(mp_custom));
-    mp_custom.music_volume = 70;
+    mp_custom.music_volume = mp_settings.volume > 100u ? 100u : mp_settings.volume;
+    mp_audio_set_volume(mp_custom.music_volume);
     mp_custom.lock_prev_screen = MP_SCREEN_HOME;
 }
 
@@ -569,12 +603,23 @@ uint8_t mp_custom_music_count(void)
     return s_sd_music_cnt;
 }
 
-void mp_custom_music_play_idx(uint8_t idx)
+void mp_custom_music_play_idx_at(uint8_t idx, uint32_t start_ms)
 {
     uint8_t total = mp_custom_music_count();
     if (total == 0) return;
     idx %= total;
-    (void)mp_audio_play_wav(s_sd_music[idx].path, true);
+    uint32_t total_ms = 0;
+    (void)mp_audio_probe_duration(s_sd_music[idx].path, &total_ms);
+    if (start_ms > total_ms) start_ms = total_ms;
+    mp_custom.music_idx = idx;
+    mp_custom.music_pos_ms = start_ms;
+    mp_custom.music_total_ms = total_ms;
+    (void)mp_audio_play_wav_at(s_sd_music[idx].path, true, start_ms);
+}
+
+void mp_custom_music_play_idx(uint8_t idx)
+{
+    mp_custom_music_play_idx_at(idx, 0);
 }
 
 bool mp_custom_music_delete_idx(uint8_t idx)
@@ -597,11 +642,25 @@ bool mp_custom_vocab_delete_idx(uint8_t book_sel)
 {
     /* 仅允许删除 /sdcard/vocab/ 下用户导入的词书，绝不删除原厂 /sdcard/bk/ 目录 */
     if (book_sel >= s_sd_vocab_cnt || s_sd_vocab[book_sel].is_stock_dir) return false;
+    uint32_t key = vocab_path_key(s_sd_vocab[book_sel].path);
     if (remove(s_sd_vocab[book_sel].path) != 0) return false;
+    mp_store_vocab_clear(key);
     mp_custom_rescan_media();
     uint8_t max_sel = mp_custom_vocab_book_count();
     if (mp_custom.vocab_book_sel > max_sel) mp_custom.vocab_book_sel = max_sel;
     return true;
+}
+
+/* FNV-1a 32 位：按词书路径生成进度键（写入 vocab.bin 时通过 CRC 校验）。 */
+static uint32_t vocab_path_key(const char *path)
+{
+    uint32_t h = 2166136261u;
+    if (!path) return h;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        h ^= (uint32_t)*p;
+        h *= 16777619u;
+    }
+    return h;
 }
 
 bool mp_custom_vocab_start(uint8_t book_sel)
@@ -612,11 +671,27 @@ bool mp_custom_vocab_start(uint8_t book_sel)
         /* 生词本占位：内置词书已移除，当前没有可复习的错词来源。 */
         return false;
     }
-    /* SD 卡词书 / 原厂 bk0/bk1 词书 */
+    /* SD 卡词书 / 原厂 bk0/bk1 词书（文件或目录） */
     uint8_t loaded = s_sd_vocab[book_sel].is_stock_dir
-                         ? load_vocab_stock_dir(s_sd_vocab[book_sel].path)
+                         ? load_vocab_stock_path(s_sd_vocab[book_sel].path)
                          : load_vocab_txt(s_sd_vocab[book_sel].path);
+    if (loaded == 0) return false;
+
+    s_vocab_key = vocab_path_key(s_sd_vocab[book_sel].path);
+    s_vocab_known = 0;
+    s_vocab_wrong = 0;
+    (void)mp_store_vocab_load(s_vocab_key, &s_vocab_known, &s_vocab_wrong);
+    uint32_t limit = (loaded >= 32u) ? 0xFFFFFFFFu : ((1u << loaded) - 1u);
+    s_vocab_known &= limit;
+    s_vocab_wrong &= limit;
+    if (s_vocab_known == limit) {
+        /* 已全部掌握：重新开始一轮并清空记录。 */
+        s_vocab_known = 0;
+        s_vocab_wrong = 0;
+        (void)mp_store_vocab_save(s_vocab_key, 0, 0);
+    }
     for (uint8_t i = 0; i < loaded && mp_custom.vocab_queue_len < 32u; i++) {
+        if ((s_vocab_known & (1u << i)) != 0u) continue;
         mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = (uint8_t)(0x80u | i);
     }
     if (mp_custom.vocab_queue_len == 0) return false;
@@ -635,14 +710,23 @@ void mp_custom_vocab_commit_next(void)
 {
     if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_len) return;
     uint8_t gid = mp_custom.vocab_queue[mp_custom.vocab_queue_pos];
+    uint8_t wi = (uint8_t)(gid & 0x7Fu);
+    uint32_t bit = (wi < 32u) ? (1u << wi) : 0u;
     if (mp_custom.vocab_choice == 1u) {
         mp_custom.vocab_known_cnt++;
+        s_vocab_known |= bit;
+        s_vocab_wrong &= ~bit;
     } else {
         mp_custom.vocab_wrong_cnt++;
+        s_vocab_wrong |= bit;
+        s_vocab_known &= ~bit;
         if (mp_custom.vocab_queue_len < 30u &&
             mp_custom.vocab_queue_len < (uint8_t)(mp_custom.vocab_queue_init * 2u)) {
             mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = gid;
         }
+    }
+    if (bit != 0u) {
+        (void)mp_store_vocab_save(s_vocab_key, s_vocab_known, s_vocab_wrong);
     }
     mp_custom.vocab_queue_pos++;
     mp_custom.vocab_sub_page = 0;
@@ -652,15 +736,18 @@ void mp_custom_vocab_commit_next(void)
 }
 
 /* ================================================================== *
- * 4. 四卡片主桌面【单词】【小说】【音乐】【设置】
+ * 4. 四卡片主桌面【应用】【小说】【音乐】【设置】
  * ================================================================== */
 static void draw_card_icon(uint8_t *fb, int kind, int cx, int y, int fg)
 {
     if (kind == 0) {
+        /* 应用：2×2 圆角小方块网格 */
         int x = cx - 12;
         rrect_frame(fb, x, y, 24, 21, fg);
-        gfx_hline(fb, x + 2, x + 21, y + 4, fg);
-        mp_utf8_draw_px(fb, x + 5, y + 7, "Aa", 12, 16, fg);
+        rrect_fill(fb, x + 4, y + 3, 6, 6, fg);
+        rrect_fill(fb, x + 14, y + 3, 6, 6, fg);
+        rrect_fill(fb, x + 4, y + 12, 6, 6, fg);
+        rrect_fill(fb, x + 14, y + 12, 6, 6, fg);
     } else if (kind == 1) {
         int x = cx - 13;
         rrect_frame(fb, x, y + 1, 13, 19, fg);
@@ -700,9 +787,9 @@ void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_c
              (unsigned)(st->day ? st->day : 1), k_wk[wk]);
     draw_simple_status(fb, st, left, NULL, true);
 
-    static const char *const k_titles[4] = { "单词", "小说", "音乐", "设置" };
+    static const char *const k_titles[4] = { "应用", "小说", "音乐", "设置" };
     char subs[4][16] = {{0}};
-    snprintf(subs[0], sizeof(subs[0]), "%u词书", (unsigned)mp_custom_vocab_book_count());
+    snprintf(subs[0], sizeof(subs[0]), "8应用");
     snprintf(subs[1], sizeof(subs[1]), "%u本书", (unsigned)book_count);
     if (mp_custom.music_playing) {
         snprintf(subs[2], sizeof(subs[2]), "播放中");
@@ -787,7 +874,7 @@ void mp_custom_render_vocab_books(uint8_t *fb, const mp_ui_state_t *st)
         gfx_rect(fb, 243, ky, 2, kh, 1);
     }
 
-    draw_bottom_hint_str(fb, "[◀▶]选词书  [▭]切中/英  [○]背词  [×]回主页");
+    draw_bottom_hint_str(fb, "[◀▶]选书 长按[◀]切模式 [○]背词 [×]返回");
 }
 
 static void mask_word_in_sentence(const char *src, const char *word, char *dst, size_t cap)
@@ -881,7 +968,7 @@ void mp_custom_render_vocab_study(uint8_t *fb, const mp_ui_state_t *st)
                 for (size_t k = 0; k < wl; k++) { blanks[bi++] = '_'; blanks[bi++] = ' '; }
                 snprintf(blanks + bi, sizeof(blanks) - bi, "] (%u字母)", (unsigned)strlen(w->word));
                 mp_utf8_draw_center_px(fb, 78, blanks, 10, 1);
-                mp_utf8_draw_center_px(fb, 91, "点 [○]认识/[×]不认识 揭晓英文 · [▭]发音", 10, 1);
+                mp_utf8_draw_center_px(fb, 91, "点 [○]认识/[×]不认识 揭晓英文", 10, 1);
             }
         } else {
             uint8_t wpx = (mp_utf8_width_px(w->word, 20) > 190) ? 16 : 20;
@@ -919,9 +1006,9 @@ void mp_custom_render_vocab_study(uint8_t *fb, const mp_ui_state_t *st)
     }
 
     if (!mp_custom.vocab_answered) {
-        draw_bottom_hint_str(fb, "[◀▶]例句  [▭]发音  [○]认识  [×]不认识");
+        draw_bottom_hint_str(fb, "[◀▶]例句  [○]认识  [×]不认识");
     } else {
-        draw_bottom_hint_str(fb, "[◀▶]例句  [▭]发音  [○]下一词  长按[◀]退出");
+        draw_bottom_hint_str(fb, "[◀▶]例句  [○]下一词  长按[◀]退出");
     }
 }
 
@@ -944,7 +1031,7 @@ void mp_custom_render_vocab_summary(uint8_t *fb, const mp_ui_state_t *st)
 }
 
 /* ================================================================== *
- * 6. 纯静态零动图省电【音乐】播放器
+ * 6. 省电【音乐】播放器（进度条每 5 秒局刷）
  * ================================================================== */
 static void draw_static_vinyl(uint8_t *fb, int cx, int cy, int r, bool playing)
 {
@@ -1009,7 +1096,7 @@ void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
         gfx_rect(fb, 243, ky, 2, kh, 1);
     }
     if (total == 0) {
-        mp_utf8_draw_center_px(fb, 52, "曲库为空，请在手机 App 上传音乐", 12, 1);
+        mp_utf8_draw_center_px(fb, 52, "曲库为空，用手机 App 上传音乐", 12, 1);
     }
     draw_bottom_hint_str(fb, (total > 0)
                                  ? "[◀▶]选歌 [○]播 [长×]删 [▭]主页"
@@ -1027,7 +1114,7 @@ void mp_custom_render_music_play(uint8_t *fb, const mp_ui_state_t *st)
     }
     uint8_t idx = (uint8_t)(mp_custom.music_idx % total);
     const char *title  = s_sd_music[idx].title;
-    const char *artist = "SD卡音乐";
+    const char *artist = "本地音乐";
     const char *dur    = has_ext_ci(s_sd_music[idx].path, ".ima") ? "IMA" : "WAV";
     char mid[28];
     snprintf(mid, sizeof(mid), "%u/%u %s",
@@ -1043,60 +1130,27 @@ void mp_custom_render_music_play(uint8_t *fb, const mp_ui_state_t *st)
     snprintf(meta, sizeof(meta), "%s · %s", artist, dur);
     mp_utf8_draw_px(fb, 64, 46, meta, 10, 180, 1);
 
-    char vol[20];
-    snprintf(vol, sizeof(vol), "音量 %u%%", (unsigned)mp_custom.music_volume);
-    mp_utf8_draw_px(fb, 64, 63, vol, 10, 58, 1);
-    draw_seg_bar(fb, 124, 62, 118, 11, mp_custom.music_volume);
+    draw_seg_bar(fb, 64, 62, 176, 11, st->music_pos_pct);
 
     dotted_hline(fb, 64, 240, 79);
     mp_utf8_draw_px(fb, 64, 85,
                     mp_custom.music_playing ? "状态: 播放中 (静显省电)" : "状态: 已暂停",
                     10, 180, 1);
 
-    draw_bottom_hint_str(fb, "[◀▶]音量  [○]播/停  [×]下首  [▭]曲库");
+    draw_bottom_hint_str(fb, "[◀]−3s [▶]+5s [○]停/播 [×]下首 [▭]曲库");
 }
 
 /* ================================================================== *
- * 7. 3 槽壁纸与 5 款高颜值锁屏时钟表盘
+ * 7. 10 槽壁纸与 5 款高颜值锁屏时钟表盘
  * ================================================================== */
-static void draw_builtin_wp(uint8_t *fb, uint8_t slot)
+static void draw_wp_placeholder(uint8_t *fb, uint8_t slot)
 {
-    slot %= MP_WP_SLOT_COUNT;
-    if (slot == 0u) {
-        /* 槽 1：远山落日 (纯整数像素山水) */
-        for (int y = 0; y < MP_FB_H; y++) {
-            for (int x = 0; x < MP_FB_W; x++) {
-                int dx = x - 188, dy = y - 34;
-                int d2 = dx * dx + dy * dy;
-                int r1 = 64 + ((x * 3) % 40 < 20 ? ((x * 3) % 20) - 10 : 10 - ((x * 3) % 20));
-                int r2 = 88 + (((x + 25) * 2) % 36 < 18 ? (((x + 25) * 2) % 18) - 9 : 9 - (((x + 25) * 2) % 18));
-                int ink = 0;
-                if (d2 < 361) ink = ((x + y) & 1);
-                else if (d2 < 441) ink = 1;
-                if (y > r1 && y <= r2) ink = (((x + y * 3) % 3) == 0);
-                if (y > r2) ink = (((x + y) % 5) != 0);
-                if (ink) gfx_px(fb, x, y, 1);
-            }
-        }
-    } else if (slot == 1u) {
-        /* 槽 2：水墨波纹 */
-        for (int y = 0; y < MP_FB_H; y++) {
-            for (int x = 0; x < MP_FB_W; x++) {
-                int v = ((x * 2 + y * 3) % 28);
-                int ink = (v < 7) || (v < 13 && ((x + y) & 1));
-                if (ink) gfx_px(fb, x, y, 1);
-            }
-        }
-    } else {
-        /* 槽 3：静心书签 */
-        gfx_rect(fb, 0, 0, MP_FB_W, 5, 1);
-        gfx_rect(fb, 0, MP_FB_H - 5, MP_FB_W, 5, 1);
-        gfx_rect(fb, 0, 0, 5, MP_FB_H, 1);
-        gfx_rect(fb, MP_FB_W - 5, 0, 5, MP_FB_H, 1);
-        gfx_frame(fb, 9, 9, MP_FB_W - 18, MP_FB_H - 18, 1);
-        mp_utf8_draw_center_px(fb, 36, "开卷有益 · 静心阅读", 16, 1);
-        mp_utf8_draw_center_px(fb, 68, "Paperang E2 Pocket", 12, 1);
-    }
+    gfx_frame(fb, 20, 28, 210, 62, 1);
+    gfx_frame(fb, 22, 30, 206, 58, 1);
+    char info[24];
+    snprintf(info, sizeof(info), "空槽 %u", (unsigned)(slot % MP_WP_SLOT_COUNT) + 1u);
+    mp_utf8_draw_center_px(fb, 46, info, 16, 1);
+    mp_utf8_draw_center_px(fb, 70, "可上传自定义壁纸", 10, 1);
 }
 
 static void draw_wp_4000(uint8_t *fb, const uint8_t *img, bool valid, uint8_t slot)
@@ -1113,7 +1167,7 @@ static void draw_wp_4000(uint8_t *fb, const uint8_t *img, bool valid, uint8_t sl
             }
         }
     } else {
-        draw_builtin_wp(fb, slot);
+        draw_wp_placeholder(fb, slot);
     }
 }
 
@@ -1128,9 +1182,9 @@ void mp_custom_render_wp_setting(uint8_t *fb, const mp_ui_state_t *st,
     rrect_frame(fb, 6, 98, 238, 21, 1);
     bool active = (mp_settings.active_wp_slot == slot);
     char info[64];
-    snprintf(info, sizeof(info), "壁纸%u/3:%s%s ◀▶换 ○启用",
+    snprintf(info, sizeof(info), "壁纸%u/10:%s%s ◀▶换 ○启用",
              (unsigned)(slot + 1u),
-             slot_valid ? "自定义图" : k_wp_names[slot],
+             slot_valid ? "自定义图" : "空槽",
              active ? "[当前]" : "");
     mp_utf8_draw_px(fb, 10, 103, info, 12, 230, 1);
 }
@@ -1175,7 +1229,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         if (tx < 4) tx = 4;
         mp_gfx_text(fb, &Inter_Clock_66, tx, 84, tstr);
         if (!is_preview) {
-            draw_bottom_hint_str(fb, "[◀]换表盘   [▶]回壁纸   长按[▶]解锁");
+            draw_bottom_hint_str(fb, "[▭]时钟  [◀]换表盘  长按[▶]解锁");
         }
     } else if (style == 1u) {
         /* 样式 2：壁纸悬浮卡 (保留底层壁纸) */
@@ -1194,7 +1248,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         int tw = mp_gfx_width(&Inter_Num_26, tstr);
         mp_gfx_text(fb, &Inter_Num_26, cx + (cw - tw) / 2, cy + 54, tstr);
         dotted_hline(fb, cx + 8, cx + cw - 9, cy + 63);
-        mp_utf8_draw_px(fb, cx + 12, cy + 68, is_preview ? "壁纸透出悬浮样式" : "◀换表盘 ▶壁纸", 10, 118, 1);
+        mp_utf8_draw_px(fb, cx + 12, cy + 68, is_preview ? "壁纸透出悬浮样式" : "◀换表盘  ▭时钟/壁纸", 10, 118, 1);
     } else if (style == 2u) {
         /* 样式 3：复古电子表 (Casio 7-Seg) */
         rrect_frame(fb, 4, 3, 242, 116, 1);
@@ -1224,7 +1278,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         mp_utf8_draw_px(fb, 154, 47, md, 10, 82, 1);
         mp_utf8_draw_px(fb, 156, 70, "E-INK LCD", 10, 78, 1);
         if (!is_preview) {
-            mp_utf8_draw_px(fb, 15, 101, "◀MODE  ▶WALLPAPER  HOLD▶UNLOCK", 10, 224, 1);
+            mp_utf8_draw_px(fb, 15, 101, "[◀]MODE  [▭]CLOCK  [HOLD▶]UNLOCK", 10, 224, 1);
         }
     } else if (style == 3u) {
         /* 样式 4：国风书斋历 */
@@ -1257,7 +1311,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         gfx_hline(fb, rx, 234, 71, 1);
         mp_utf8_draw_px(fb, rx + 2, 76, "书山有路 · 开卷有益", 12, 130, 1);
         if (!is_preview) {
-            mp_utf8_draw_px(fb, rx + 2, 95, "◀换样式 ▶壁纸 长按▶解锁", 10, 132, 1);
+            mp_utf8_draw_px(fb, rx + 2, 95, "◀换样式 ▭时钟 长按▶解锁", 10, 132, 1);
         }
     } else {
         /* 样式 5：极客仪表盘 */
@@ -1278,7 +1332,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         rrect_fill(fb, bx + 64, by + 45, 4, 4, 1);
         draw_seg7_pair(fb, bx + 74, by + 22, 20, 36, 4, 4, mi, 1);
         char fmeta[32];
-        snprintf(fmeta, sizeof(fmeta), "FONT:%uPX WP:%u/3",
+        snprintf(fmeta, sizeof(fmeta), "FONT:%uPX WP:%u/10",
                  (unsigned)mp_settings.read_font_px, (unsigned)(mp_settings.active_wp_slot + 1u));
         mp_utf8_draw_px(fb, bx + 7, by + 63, fmeta, 10, 126, 1);
 
@@ -1296,7 +1350,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
 
         if (!is_preview) {
             gfx_hline(fb, 0, MP_FB_W - 1, 102, 1);
-            mp_utf8_draw_px(fb, 10, 106, "[◀]STYLE  [▶]WALLPAPER  [HOLD▶]UNLOCK", 10, 232, 1);
+            mp_utf8_draw_px(fb, 10, 106, "[◀]STYLE  [▭]CLOCK  [HOLD▶]UNLOCK", 10, 232, 1);
         }
     }
 }
@@ -1318,7 +1372,7 @@ void mp_custom_render_clock_setting(uint8_t *fb, const mp_ui_state_t *st,
 void mp_custom_render_lock(uint8_t *fb, const mp_ui_state_t *st,
                            const uint8_t *wp_img, bool wp_valid)
 {
-    if (mp_custom.lock_show_time) {
+    if (mp_settings.clock_mode || mp_custom.lock_show_time) {
         render_clock_face(fb, st, mp_settings.clock_style, false, wp_img, wp_valid);
         return;
     }
@@ -1447,7 +1501,7 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         return 0;
     }
 
-    /* 0x65..0x67：通用 SD 卡媒体高速上传（8 KiB RAM 写缓冲，0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio） */
+    /* 0x65..0x67：通用 SD 卡媒体高速上传（8 KiB RAM 写缓冲，0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio, 3=/sdcard/memo, 4=/sdcard/countdays） */
     {
         static FILE *s_up_fp;
         static uint8_t s_up_buf[8192];
@@ -1466,7 +1520,9 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
             uint8_t dir_id = data[0];
             const char *dir = (dir_id == 0u) ? "/sdcard/music"
                             : (dir_id == 1u) ? "/sdcard/vocab"
-                            : (dir_id == 2u) ? "/sdcard/vocab_audio" : NULL;
+                            : (dir_id == 2u) ? "/sdcard/vocab_audio"
+                            : (dir_id == 3u) ? "/sdcard/memo"
+                            : (dir_id == 4u) ? "/sdcard/countdays" : NULL;
             if (!dir) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
             s_up_total = ((uint32_t)data[1] << 24) | ((uint32_t)data[2] << 16) |
                          ((uint32_t)data[3] << 8)  | (uint32_t)data[4];

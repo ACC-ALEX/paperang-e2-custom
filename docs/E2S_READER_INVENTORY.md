@@ -2,7 +2,7 @@
 
 本文档写于 `2026-11-24`，原始盘点对象是主线阅读器创建前的早期原型与反汇编工程（`firmware/e2s_re`、`firmware/hello_paperang`、`firmware/badapple` 以及本地 `dump/`、`tools/fw_ext/`，均未随公开仓库分发）。
 
-现行主线阅读器已正式落地在 `firmware/e2_e2s_mp`（工程名 `miaopaper_e2_e2s`，当前版本 `1.2.2`），整合了 8 个本地组件与 E2 / E2S 双机型支持。下文保留全部原始反汇编地址与分区测绘证据，同时对已被后续真机实测与源码演进推翻的早期判断（包括 OED LUT 波形字节长度、`0x530000` 空白区用途、五键 GPIO 映射、GPIO5 充电语义与背光硬件）做就地勘误。最新架构与现行行为请查阅 [DESIGN.md](DESIGN.md)、[E2_VS_E2S_FIRMWARE_DIFF.md](E2_VS_E2S_FIRMWARE_DIFF.md)、[KEYMAP.md](KEYMAP.md) 与 [BUILD.md](BUILD.md)。
+现行主线阅读器已正式落地在 `firmware/e2_e2s_mp`（工程名 `miaopaper_e2_e2s`，当前版本 `2.1.7`），整合了 8 个本地组件与 E2 / E2S 双机型支持。下文保留全部原始反汇编地址与分区测绘证据，同时对已被后续真机实测与源码演进推翻的早期判断（包括 OED LUT 波形字节长度、`0x530000` 空白区用途、五键 GPIO 映射、GPIO5 充电语义与背光硬件）做就地勘误。最新架构与现行行为请查阅 [DESIGN.md](DESIGN.md)、[E2_VS_E2S_FIRMWARE_DIFF.md](E2_VS_E2S_FIRMWARE_DIFF.md)、[KEYMAP.md](KEYMAP.md) 与 [BUILD.md](BUILD.md)。
 
 ## 1. 硬件与运行时权威事实
 
@@ -39,7 +39,7 @@
 0x8080	aa50 0011 00002100 0000 1f00 "ota_1"	(offset 0x210000, size 0x1F0000)
 ```
 
-`ota_0` 与 `ota_1` 各占 2,031,616 B，`0x80A0` 为分区表 MD5 条目（`EB EB` 加 16 B MD5）。镜像大小参考：早期 `badapple` 原型 `472,704 B`（后续盘上构建为 `475,040 B`）、`hello_paperang` 为 `485,664 B`、现行主线阅读器 `build/miaopaper_e2_e2s.bin` 为 `980,496 B`（`v1.2.2`，单槽剩余约 51.7%）。
+`ota_0` 与 `ota_1` 各占 2,031,616 B，`0x80A0` 为分区表 MD5 条目（`EB EB` 加 16 B MD5）。镜像大小参考：早期 `badapple` 原型 `472,704 B`（后续盘上构建为 `475,040 B`）、`hello_paperang` 为 `485,664 B`、`v1.2.2` 时期主线阅读器 `build/miaopaper_e2_e2s.bin` 为 `980,496 B`（单槽剩余约 51.7%）；`2.1.7` 尚未生成发布镜像，需重新构建后核对单槽余量。
 
 ## 3. 早期原型冲突逐条勘误
 
@@ -62,7 +62,7 @@
 
 ## 4. 原型组件对比与现行工程演进总览
 
-| 技术模块 | 2026-11-24 盘点早期状态 | `miaopaper_e2_e2s` v1.2.2 现行落地状态 |
+| 技术模块 | 2026-11-24 盘点早期状态 | `miaopaper_e2_e2s` v2.1.7 现行落地状态 |
 |---|---|---|
 | 工程组织 | `badapple`/`hello`/`e2s_re` 散落各目录，独立开发 BLE 和屏驱 | 统一收敛进 `firmware/e2_e2s_mp`，内聚 8 个本地组件和 11 个 `main/` 源文件 |
 | 中文显示方案 | 仅评估了 Zpix 转 LVGL（方案 A）、抽原厂位图（方案 B）、FreeType（方案 C） | 实际落地方案为绕开 LVGL 与 FreeType，直接内嵌 HZK16（261,696 B）+ GB2312 映射表配合自研 1 bpp `gfx.c` 与 SIL OFL Inter 字体（`mp_font.c`） |

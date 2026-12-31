@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "gfx.h"
+#include "mp_apps.h"
 #include "mp_custom.h"
 #include "mp_font.h"
 #include "mp_hints.h"
@@ -46,6 +47,7 @@ static const char TXT_BL_QUICK_SUFFIX[] = "快速调整背光";
 static const char TXT_BL_LABEL[] = "背光";
 static const char TXT_BL_ADJUST[] = "调整";
 static const char TXT_BL_CONFIRM[] = "确定";
+static const char TXT_VOL_LABEL[] = "音量";
 static const char TXT_LOW_BATT_1[] = "电量耗尽";
 static const char TXT_LOW_BATT_2[] = "请充电";
 static const char TXT_CHG_TITLE[] = "充电中";
@@ -724,8 +726,8 @@ void mp_ui_about(uint8_t *fb, const mp_ui_state_t *st)
     }
 
     uint8_t n = st->about_lines;
-    if (n > MP_LIST_ROWS) {
-        n = MP_LIST_ROWS;
+    if (n > MP_ABOUT_MAX_LINES) {
+        n = MP_ABOUT_MAX_LINES;
     }
     if (n == 0) {
         return;
@@ -740,14 +742,16 @@ void mp_ui_about(uint8_t *fb, const mp_ui_state_t *st)
     }
     ui_dotted_hline(fb, 12, 237, 40);
 
+    bool small = (st->about_page != 0u);
     for (uint8_t i = 1; i < n; i++) {
         const mp_str_t *line = &st->about_line[i];
-        int top = 45 + (int)(i - 1) * 19;
+        int top = small ? (42 + (int)(i - 1) * 12) : (45 + (int)(i - 1) * 19);
         if (!line->text) {
             continue;
         }
-        const char *sp = (line->enc == MP_STR_UTF8) ? strchr(line->text, ' ')
-                                                    : NULL;
+        const char *tsep = (line->enc == MP_STR_UTF8) ? strchr(line->text, '\t') : NULL;
+        const char *sp = tsep ? tsep
+                              : ((line->enc == MP_STR_UTF8) ? strchr(line->text, ' ') : NULL);
         if (sp && sp > line->text && sp[1] != '\0') {
             char key[64];
             size_t kl = (size_t)(sp - line->text);
@@ -757,13 +761,35 @@ void mp_ui_about(uint8_t *fb, const mp_ui_state_t *st)
             memcpy(key, line->text, kl);
             key[kl] = '\0';
             const char *val = sp + 1;
-            int vw = ui_text_width(val);
-            int vx = ui_max(238 - vw, 12);
-            ui_text_color(fb, 12, top, key, vx - 12, 1);
-            ui_text_color(fb, vx, top, val, vw, 1);
+            if (small) {
+                int vw = mp_utf8_width_px(val, 10);
+                int vx = ui_max(238 - vw, 12);
+                mp_utf8_draw_px(fb, 12, top, key, 10, vx - 12, 1);
+                mp_utf8_draw_px(fb, vx, top, val, 10, 238 - vx, 1);
+            } else {
+                int vw = ui_text_width(val);
+                int vx = ui_max(238 - vw, 12);
+                ui_text_color(fb, 12, top, key, vx - 12, 1);
+                ui_text_color(fb, vx, top, val, vw, 1);
+            }
+        } else if (small) {
+            mp_utf8_draw_px(fb, 12, top, line->text, 10, 226, 1);
         } else {
             draw_str(fb, 12, top, line, 226);
         }
+    }
+
+    /* 右下角页码（内容区底部，与底栏提示互不重叠）。 */
+    if (st->about_page < MP_ABOUT_PAGES) {
+        char pg[8];
+        snprintf(pg, sizeof(pg), "%u/%u",
+                 (unsigned)(st->about_page + 1u), (unsigned)MP_ABOUT_PAGES);
+        int pw = mp_utf8_width_px(pg, 10);
+        int px = 238 - pw;
+        if (px < 12) {
+            px = 12;
+        }
+        mp_utf8_draw_px(fb, px, 106, pg, 10, 238 - px, 1);
     }
 }
 
@@ -1507,7 +1533,7 @@ void mp_ui_time_set(uint8_t *fb, const mp_ui_state_t *st)
 }
 
 /* ------------------------------------------------------------------ *
- * 背光设置页 / 快捷背光浮窗 / 电池空自动关机提示页
+ * 背光设置页 / 保留黄金帧的背光浮窗 / 电池空自动关机提示页
  * ------------------------------------------------------------------ */
 static void sun_icon15(uint8_t *fb, int x, int y)
 {
@@ -1583,6 +1609,7 @@ void mp_ui_backlight(uint8_t *fb, const mp_ui_state_t *st)
     mp_ui_text(fb, tx, 77, TXT_BL_QUICK_SUFFIX, w_suf);
 }
 
+/* 背光浮窗：固件已无按键入口，仅保留给模拟器黄金帧 backlight_popup 使用。 */
 void mp_ui_backlight_popup(uint8_t *fb, const mp_ui_state_t *st)
 {
     if (!fb || !st) {
@@ -1624,6 +1651,88 @@ void mp_ui_backlight_popup(uint8_t *fb, const mp_ui_state_t *st)
     px += g1 + gap;
     mp_hints_keycap(fb, MP_HINT_OK, px, 77);
     mp_ui_text(fb, px + MP_KEYCAP_W + MP_KEYCAP_GAP, 76, TXT_BL_CONFIRM, w_ok);
+}
+
+/* 15x15 扬声器图标：箱体 + 喇叭锥 + 两道声波。 */
+static void vol_icon15(uint8_t *fb, int x, int y)
+{
+    gfx_rect(fb, x + 1, y + 5, 4, 5, 1);
+    for (int i = 0; i < 5; i++) {
+        gfx_vline(fb, x + 5 + i, y + 5 - i, y + 9 + i, 1);
+    }
+    static const uint8_t wave[7] = {0x0C, 0x12, 0x21, 0x21, 0x21, 0x12, 0x0C};
+    for (int r = 0; r < 7; r++) {
+        for (int c = 0; c < 6; c++) {
+            if (wave[r] & (uint8_t)(0x20u >> c)) gfx_px(fb, x + 10 + c, y + 4 + r, 1);
+        }
+    }
+}
+
+/* 0..100 连续滑条（与 bl_slider 同一套圆滑把手语言）。 */
+static void vol_slider(uint8_t *fb, int x0, int track_w, int cy, uint8_t level)
+{
+    uint8_t lv = level > 100 ? 100 : level;
+    int x1 = x0 + track_w - 1;
+    gfx_hline(fb, x0, x1, cy, 1);
+    int kx = x0 + ((track_w - 1) * (int)lv + 50) / 100;
+    if (kx > x0) {
+        gfx_rect(fb, x0, cy - 1, kx - x0, 3, 1);
+        gfx_px(fb, x0, cy - 1, 0);
+        gfx_px(fb, x0, cy + 1, 0);
+    }
+    jump_knob(fb, kx, cy);
+}
+
+void mp_ui_volume_popup(uint8_t *fb, const mp_ui_state_t *st)
+{
+    if (!fb || !st) {
+        return;
+    }
+    uint8_t lv = st->vol_level > 100 ? 100 : st->vol_level;
+
+    ui_rrect_fill(fb, 26, 20, 198, 82, 0);
+    ui_rrect_frame(fb, 28, 22, 194, 78, 1);
+    ui_rrect_frame(fb, 29, 23, 192, 76, 1);
+
+    char title[24];
+    snprintf(title, sizeof(title), "%s %u%%", TXT_VOL_LABEL, (unsigned)lv);
+    int tw = mp_ui_text_w(title);
+    int head_w = 16 + 5 + tw;
+    int hx = (MP_FB_W - head_w) / 2;
+    vol_icon15(fb, hx, 30);
+    mp_ui_text(fb, hx + 16 + 5, 29, title, tw);
+
+    vol_slider(fb, 46, 158, 55, lv);
+
+    ui_dotted_hline(fb, 38, 211, 70);
+    int w_adj = mp_ui_text_w(TXT_BL_ADJUST);
+    int w_ok = mp_ui_text_w(TXT_BL_CONFIRM);
+    int g1 = 10 + MP_KEYCAP_W + MP_KEYCAP_GAP + w_adj;
+    int g2 = MP_KEYCAP_W + MP_KEYCAP_GAP + w_ok;
+    const int gap = 14;
+    int px = (MP_FB_W - (g1 + gap + g2)) / 2;
+
+    mp_hints_keycap(fb, MP_HINT_PREV, px, 77);
+    mp_hints_keycap(fb, MP_HINT_NEXT, px + 10, 77);
+    mp_ui_text(fb, px + 10 + MP_KEYCAP_W + MP_KEYCAP_GAP, 76, TXT_BL_ADJUST, w_adj);
+
+    px += g1 + gap;
+    mp_hints_keycap(fb, MP_HINT_OK, px, 77);
+    mp_ui_text(fb, px + MP_KEYCAP_W + MP_KEYCAP_GAP, 76, TXT_BL_CONFIRM, w_ok);
+}
+
+void mp_ui_clock_prompt(uint8_t *fb)
+{
+    if (!fb) {
+        return;
+    }
+    ui_rrect_fill(fb, 26, 20, 198, 82, 0);
+    ui_rrect_frame(fb, 28, 22, 194, 78, 1);
+    ui_rrect_frame(fb, 29, 23, 192, 76, 1);
+
+    mp_utf8_draw_center_px(fb, 34, "提醒：耗电量将增加", 12, 1);
+    ui_dotted_hline(fb, 38, 211, 62);
+    mp_utf8_draw_center_px(fb, 76, "[○]继续  [×]取消", 10, 1);
 }
 
 static void charge_batt_v_icon(uint8_t *fb, int x, int y, uint8_t pct,
@@ -2011,6 +2120,17 @@ void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
         return;
     }
 
+    if (mp_apps_is_app_screen(st->screen)) {
+        mp_apps_render(fb, st);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
+        if (st->charge_popup) {
+            mp_ui_charge_popup(fb, st);
+        }
+        return;
+    }
+
     if (st->screen == MP_SCREEN_LOCK) {
         mp_custom_render_lock(fb, st, st->lock_img, st->lock_valid != 0);
         if (st->charge_popup) {
@@ -2020,35 +2140,59 @@ void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
     }
     if (st->screen == MP_SCREEN_HOME) {
         mp_custom_render_home(fb, st, st->book_count);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         if (st->charge_popup) mp_ui_charge_popup(fb, st);
         return;
     }
     if (st->screen == MP_SCREEN_VOCAB_BOOKS) {
         mp_custom_render_vocab_books(fb, st);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         return;
     }
     if (st->screen == MP_SCREEN_VOCAB_STUDY) {
         mp_custom_render_vocab_study(fb, st);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         return;
     }
     if (st->screen == MP_SCREEN_VOCAB_SUMMARY) {
         mp_custom_render_vocab_summary(fb, st);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         return;
     }
     if (st->screen == MP_SCREEN_MUSIC_LIST) {
         mp_custom_render_music_list(fb, st);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         return;
     }
     if (st->screen == MP_SCREEN_MUSIC_PLAY) {
         mp_custom_render_music_play(fb, st);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         return;
     }
     if (st->screen == MP_SCREEN_WP_SETTING) {
         mp_custom_render_wp_setting(fb, st, st->lock_img, st->lock_valid != 0);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         return;
     }
     if (st->screen == MP_SCREEN_CLOCK_SETTING) {
         mp_custom_render_clock_setting(fb, st, st->lock_img, st->lock_valid != 0);
+        if (st->vol_popup) {
+            mp_ui_volume_popup(fb, st);
+        }
         return;
     }
     if (st->screen == MP_SCREEN_LOW_BATT) {
@@ -2122,9 +2266,16 @@ void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
         mp_hints_draw(fb, &hints);
     }
 
+    if (st->vol_popup) {
+        mp_ui_volume_popup(fb, st);
+    }
     if (st->bl_popup) {
         mp_ui_backlight_popup(fb, st);
-    } else if (st->charge_popup) {
+    }
+    if (st->charge_popup) {
         mp_ui_charge_popup(fb, st);
+    }
+    if (st->clock_prompt) {
+        mp_ui_clock_prompt(fb);
     }
 }

@@ -8,8 +8,9 @@
  *
  * 事件模型(key_event_t):
  *   按下沿(3 次采样去抖确认后)          → KEY_EV_DOWN
- *   按住 ≥ READER_KEY_LONG_MS(800 ms)  → KEY_EV_LONG,每按一次只发一次
- *   松开且总时长 < 800 ms               → KEY_EV_CLICK
+ *   按住 ≥ READER_KEY_LONG_MS(1000 ms) → KEY_EV_LONG,每按一次只发一次
+ *   FUNC(▭) 按住 ≥ READER_KEY_FUNC_LONG_MS(700 ms) → KEY_EV_LONG(提前量,供音量浮窗)
+ *   松开且未发过 LONG                    → KEY_EV_CLICK
  *   已发 LONG 且仍按住的 PREV/NEXT      → REPEAT:首个在 LONG 之后一个
  *                                          READER_KEY_REPEAT_MS(300 ms)周期
  *                                          (≈1100 ms)发出,之后每 300 ms 一次
@@ -291,7 +292,7 @@ static void keys_scan(uint64_t now)
                     q_push(&ev);
                 }
             }
-            /* 长按后松开不发 CLICK(§7.2:只有“松开且 <800 ms”才是 CLICK)。 */
+            /* 长按后松开不发 CLICK(§7.2:松开时未发过 LONG 才是 CLICK)。 */
         }
 
         if (!k->stable) {
@@ -299,7 +300,8 @@ static void keys_scan(uint64_t now)
         }
 
         uint32_t held = (uint32_t)(now - k->press_ms);
-        if (!k->long_sent && held >= READER_KEY_LONG_MS) {
+        uint32_t long_ms = (i == KEY_FUNC) ? READER_KEY_FUNC_LONG_MS : READER_KEY_LONG_MS;
+        if (!k->long_sent && held >= long_ms) {
             k->long_sent = true;
             /* 首个 REPEAT 在 LONG 之后一个周期(≈1100 ms),两个事件不会在
              * 同一个 20 ms 轮询里连发(下面的 else if)。 */

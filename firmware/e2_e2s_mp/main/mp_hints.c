@@ -160,6 +160,10 @@ static const mp_hint_item_t HINT_SETTINGS[] = {
 };
 
 static const mp_hint_item_t HINT_ABOUT[] = {
+    {2, {MP_HINT_PREV, MP_HINT_NEXT}, NULL, "翻页"},
+    {1, {MP_HINT_MENU, MP_HINT_MENU}, NULL, TXT_BACK},
+};
+static const mp_hint_item_t HINT_NO_LOCK_IMG[] = {
     {1, {MP_HINT_MENU, MP_HINT_MENU}, NULL, TXT_BACK},
 };
 
@@ -260,8 +264,10 @@ uint8_t mp_hints_for(mp_screen_t screen, mp_hint_set_t *out)
         set_items(out, HINT_SETTINGS, 3);
         break;
     case MP_SCREEN_ABOUT:
+        set_items(out, HINT_ABOUT, 2);
+        break;
     case MP_SCREEN_NO_LOCK_IMG:
-        set_items(out, HINT_ABOUT, 1);
+        set_items(out, HINT_NO_LOCK_IMG, 1);
         break;
     case MP_SCREEN_STORAGE:
         set_items(out, HINT_STORAGE, 2);

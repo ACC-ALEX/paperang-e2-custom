@@ -68,6 +68,8 @@ final class ReaderTransfer {
     public static final int DIR_MUSIC       = 0;
     public static final int DIR_VOCAB       = 1;
     public static final int DIR_VOCAB_AUDIO = 2;
+    public static final int DIR_MEMO        = 3;
+    public static final int DIR_COUNTDAY    = 4;
     private static final int OP_SET_TIME = 0xDD;
 
     private static final int ST_OK = 0x00;
@@ -158,14 +160,26 @@ final class ReaderTransfer {
         }
     }
 
-    /** 上传 4000 字节锁屏图片到阅读器（逐包确认，零丢包）。 */
+    /** 上传 4000 字节锁屏图片到阅读器（逐包确认，零丢包）；旧调用写入当前启用槽。 */
     static void uploadLockImage(Context context, BluetoothDevice device,
                                 byte[] lockData, Listener listener) throws IOException {
+        uploadLockImage(context, device, lockData, 0, listener);
+    }
+
+    /**
+     * 上传 4000 字节锁屏图片到指定壁纸槽。
+     * slot=1..10 发送新格式 [0x30, slot, total u24]；slot=0 发送旧格式 [0x30, total u24] 写当前启用槽。
+     */
+    static void uploadLockImage(Context context, BluetoothDevice device,
+                                byte[] lockData, int slot, Listener listener) throws IOException {
         if (lockData == null || lockData.length != LOCK_IMAGE_BYTES) {
             throw new IOException("锁屏图大小必须为 4000 B");
         }
+        if (slot < 0 || slot > 10) {
+            throw new IOException("壁纸槽位须为 1..10");
+        }
         AppLog.i(TAG, "开始传锁屏图 addr=" + AppLog.maskAddress(device.getAddress())
-                + " bytes=" + lockData.length);
+                + " slot=" + slot + " bytes=" + lockData.length);
         long startMs = SystemClock.elapsedRealtime();
 
         listener.onStage("连接阅读器…", "", null);
@@ -176,12 +190,20 @@ final class ReaderTransfer {
 
             listener.onStage("传输锁屏图…", "0 / 4000 B", 0f);
             s.clearNotifications();
-            byte[] begin = new byte[]{
-                    (byte) OP_LOCK_BEGIN,
-                    0x00,
-                    (byte) ((LOCK_IMAGE_BYTES >>> 8) & 0xFF),
-                    (byte) (LOCK_IMAGE_BYTES & 0xFF),
-            };
+            byte[] begin = slot >= 1
+                    ? new byte[]{
+                            (byte) OP_LOCK_BEGIN,
+                            (byte) slot,
+                            0x00,
+                            (byte) ((LOCK_IMAGE_BYTES >>> 8) & 0xFF),
+                            (byte) (LOCK_IMAGE_BYTES & 0xFF),
+                    }
+                    : new byte[]{
+                            (byte) OP_LOCK_BEGIN,
+                            0x00,
+                            (byte) ((LOCK_IMAGE_BYTES >>> 8) & 0xFF),
+                            (byte) (LOCK_IMAGE_BYTES & 0xFF),
+                    };
             s.writeMain(begin, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             byte[] bAck = s.awaitNotify(OP_LOCK_BEGIN, 5_000);
             if (bAck == null || bAck.length < 2) {

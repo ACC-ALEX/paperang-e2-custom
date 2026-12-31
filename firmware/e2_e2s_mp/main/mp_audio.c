@@ -42,6 +42,7 @@ typedef enum {
     AUD_CMD_STOP,
     AUD_CMD_WAV,
     AUD_CMD_CUE,
+    AUD_CMD_BEEP,
 } aud_cmd_t;
 
 static i2c_master_bus_handle_t s_i2c_bus;
@@ -61,6 +62,7 @@ static TaskHandle_t s_task;
 static aud_cmd_t s_req_cmd;
 static char s_req_path[128];
 static bool s_req_loop;
+static uint32_t s_req_start_ms;
 
 #ifdef CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_pm_lock;
@@ -283,6 +285,15 @@ static void play_word_cue(void)
     play_notes(cue, 2, false);
 }
 
+/* 倒计时/秒表到点提示：两短一长，循环由调用方停止 */
+static void play_alarm_notes(bool loop)
+{
+    static const note_t alarm[] = {
+        {880, 160}, {0, 90}, {880, 160}, {0, 90}, {1100, 260}, {0, 260},
+    };
+    play_notes(alarm, sizeof(alarm) / sizeof(alarm[0]), loop);
+}
+
 static uint32_t rd_le32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -332,60 +343,33 @@ static uint8_t s_ima_in_buf[256];
 static int16_t s_aud_out_buf[1024]; /* 512 stereo frames */
 static int16_t s_wav_in_buf[512];
 
-static bool play_ima4_file(FILE *fp, const uint8_t hdr[16], bool loop)
+/* 播放进度（毫秒）。由音频任务更新，UI 任务只读。 */
+static volatile uint32_t s_pos_ms;
+static volatile uint32_t s_total_ms;
+
+static void progress_set(uint32_t pos, uint32_t total)
 {
-    uint32_t rate = rd_le32(hdr + 4);
-    if (rate < 8000 || rate > 48000) rate = 16000;
-    if (!audio_start_output(rate)) {
-        fclose(fp);
-        return false;
-    }
-    do {
-        fseek(fp, 16, SEEK_SET);
-        int32_t pred = 0, idx = 0;
-        while (!s_abort) {
-            size_t got = fread(s_ima_in_buf, 1, sizeof(s_ima_in_buf), fp);
-            if (got == 0) break;
-            size_t oi = 0;
-            for (size_t i = 0; i < got; i++) {
-                uint8_t b = s_ima_in_buf[i];
-                int16_t s0 = ima_decode_nibble((uint8_t)(b & 0x0Fu), &pred, &idx);
-                int16_t s1 = ima_decode_nibble((uint8_t)((b >> 4) & 0x0Fu), &pred, &idx);
-                s_aud_out_buf[oi++] = s0;
-                s_aud_out_buf[oi++] = s0;
-                s_aud_out_buf[oi++] = s1;
-                s_aud_out_buf[oi++] = s1;
-            }
-            size_t written = 0;
-            (void)i2s_channel_write(s_tx_chan, s_aud_out_buf, oi * 2u, &written, pdMS_TO_TICKS(200));
-        }
-    } while (loop && !s_abort);
-    audio_stop_output();
-    fclose(fp);
-    return true;
+    s_pos_ms = pos;
+    s_total_ms = total;
 }
 
-static bool play_wav_file(const char *path, bool loop)
-{
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return false;
+typedef struct {
+    uint16_t channels;
+    uint32_t rate;
+    uint32_t data_off;
+    uint32_t data_len;
+} wav_info_t;
 
+static bool wav_parse(FILE *fp, wav_info_t *w)
+{
     uint8_t hdr[16];
-    if (fread(hdr, 1, 16, fp) != 16) {
-        fclose(fp);
-        return false;
-    }
-    if (memcmp(hdr, "IMA4", 4) == 0) {
-        return play_ima4_file(fp, hdr, loop);
-    }
-    fseek(fp, 12, SEEK_SET);
-    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
-        fclose(fp);
-        return false;
-    }
+    fseek(fp, 0, SEEK_SET);
+    if (fread(hdr, 1, 16, fp) != 16) return false;
+    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) return false;
 
     uint16_t channels = 1, bits = 16;
     uint32_t rate = 16000, data_off = 0, data_len = 0;
+    fseek(fp, 12, SEEK_SET);
     while (!feof(fp)) {
         uint8_t ck[8];
         if (fread(ck, 1, 8, fp) != 8) break;
@@ -405,39 +389,155 @@ static bool play_wav_file(const char *path, bool loop)
             fseek(fp, (long)(cksz + (cksz & 1u)), SEEK_CUR);
         }
     }
-
-    if (data_off == 0 || data_len == 0 || bits != 16 || (channels != 1 && channels != 2)) {
-        fclose(fp);
+    if (data_off == 0 || data_len == 0 || bits != 16 ||
+        (channels != 1 && channels != 2)) {
         return false;
     }
+    w->channels = channels;
+    w->rate     = rate;
+    w->data_off = data_off;
+    w->data_len = data_len;
+    return true;
+}
 
+/* IMA-ADPCM 文件头 16 B："IMA4" + rate(+4) + total_samples(+8)。
+ * pred/idx 是累计状态，无法直接跳到任意字节，因此 start_ms 只能从文件头
+ * 解码并丢弃前 start_sample 个样本；这比维护 checkpoint 简单且足够快。 */
+static bool play_ima4_file(FILE *fp, const uint8_t hdr[16], bool loop, uint32_t start_ms)
+{
+    uint32_t rate = rd_le32(hdr + 4);
+    if (rate < 8000 || rate > 48000) rate = 16000;
+    uint32_t total_samples = rd_le32(hdr + 8);
+    if (total_samples == 0) {
+        if (fseek(fp, 0, SEEK_END) == 0) {
+            long size = ftell(fp);
+            if (size > 16) total_samples = (uint32_t)(size - 16) * 2u;
+        }
+    }
+    uint32_t total_ms = total_samples
+        ? (uint32_t)(((uint64_t)total_samples * 1000u) / rate) : 0;
+    uint32_t start_sample = (uint32_t)(((uint64_t)start_ms * rate) / 1000u);
+    if (total_samples && start_sample > total_samples) start_sample = total_samples;
+
+    progress_set(start_ms < total_ms ? start_ms : 0, total_ms);
     if (!audio_start_output(rate)) {
         fclose(fp);
+        progress_set(0, 0);
         return false;
     }
 
+    bool first = true;
     do {
-        fseek(fp, (long)data_off, SEEK_SET);
-        uint32_t rem = data_len;
+        uint32_t skip = first ? start_sample : 0;
+        if (!first) progress_set(0, total_ms);
+        first = false;
+        fseek(fp, 16, SEEK_SET);
+        int32_t pred = 0, idx = 0;
+        uint32_t sample_no = 0;
+        while (!s_abort) {
+            size_t got = fread(s_ima_in_buf, 1, sizeof(s_ima_in_buf), fp);
+            if (got == 0) break;
+            size_t oi = 0;
+            for (size_t i = 0; i < got; i++) {
+                uint8_t b = s_ima_in_buf[i];
+                int16_t s0 = ima_decode_nibble((uint8_t)(b & 0x0Fu), &pred, &idx);
+                int16_t s1 = ima_decode_nibble((uint8_t)((b >> 4) & 0x0Fu), &pred, &idx);
+                for (int h = 0; h < 2; h++) {
+                    if (sample_no >= skip) {
+                        int16_t s = h ? s1 : s0;
+                        s_aud_out_buf[oi++] = s;
+                        s_aud_out_buf[oi++] = s;
+                    }
+                    sample_no++;
+                }
+            }
+            if (oi) {
+                size_t written = 0;
+                (void)i2s_channel_write(s_tx_chan, s_aud_out_buf, oi * 2u, &written,
+                                        pdMS_TO_TICKS(200));
+            }
+            if (sample_no > skip) {
+                progress_set((uint32_t)(((uint64_t)sample_no * 1000u) / rate), total_ms);
+            }
+            if (total_samples && sample_no >= total_samples) break;
+        }
+        if (!s_abort && !loop) progress_set(total_ms, total_ms);
+    } while (loop && !s_abort);
+    audio_stop_output();
+    fclose(fp);
+    return true;
+}
+
+static bool play_wav_file(const char *path, bool loop, uint32_t start_ms)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+
+    uint8_t hdr[16];
+    if (fread(hdr, 1, 16, fp) != 16) {
+        fclose(fp);
+        return false;
+    }
+    if (memcmp(hdr, "IMA4", 4) == 0) {
+        return play_ima4_file(fp, hdr, loop, start_ms);
+    }
+
+    wav_info_t w;
+    if (!wav_parse(fp, &w)) {
+        fclose(fp);
+        return false;
+    }
+
+    uint32_t frame_bytes = (uint32_t)w.channels * 2u;
+    uint32_t byte_rate = w.rate * frame_bytes;
+    if (byte_rate == 0) {
+        fclose(fp);
+        return false;
+    }
+    uint32_t total_ms = (uint32_t)(((uint64_t)w.data_len * 1000u) / byte_rate);
+    uint32_t start_off = (uint32_t)(((uint64_t)start_ms * byte_rate) / 1000u);
+    start_off -= start_off % frame_bytes;
+    if (start_off > w.data_len) start_off = w.data_len;
+
+    progress_set(start_ms < total_ms ? start_ms : 0, total_ms);
+    if (!audio_start_output(w.rate)) {
+        fclose(fp);
+        progress_set(0, 0);
+        return false;
+    }
+
+    bool first = true;
+    do {
+        uint32_t off = first ? start_off : 0;
+        if (!first) progress_set(0, total_ms);
+        first = false;
+        fseek(fp, (long)(w.data_off + off), SEEK_SET);
+        uint32_t rem = w.data_len - off;
+        uint32_t done = off;
         while (rem > 0 && !s_abort) {
-            uint32_t want = (channels == 1) ? 512u : 1024u;
+            uint32_t want = (w.channels == 1) ? 512u : 1024u;
             if (want > rem) want = rem;
             size_t got = fread(s_wav_in_buf, 1, want, fp);
             if (got == 0) break;
             rem -= (uint32_t)got;
+            done += (uint32_t)got;
 
             size_t written = 0;
-            if (channels == 2) {
-                (void)i2s_channel_write(s_tx_chan, s_wav_in_buf, got, &written, pdMS_TO_TICKS(200));
+            if (w.channels == 2) {
+                (void)i2s_channel_write(s_tx_chan, s_wav_in_buf, got, &written,
+                                        pdMS_TO_TICKS(200));
             } else {
                 size_t samples = got / 2u;
                 for (size_t i = 0; i < samples; i++) {
                     s_aud_out_buf[i * 2]     = s_wav_in_buf[i];
                     s_aud_out_buf[i * 2 + 1] = s_wav_in_buf[i];
                 }
-                (void)i2s_channel_write(s_tx_chan, s_aud_out_buf, samples * 4u, &written, pdMS_TO_TICKS(200));
+                (void)i2s_channel_write(s_tx_chan, s_aud_out_buf, samples * 4u, &written,
+                                        pdMS_TO_TICKS(200));
             }
+            progress_set((uint32_t)(((uint64_t)done * 1000u) / byte_rate), total_ms);
         }
+        if (!s_abort && !loop) progress_set(total_ms, total_ms);
     } while (loop && !s_abort);
 
     audio_stop_output();
@@ -454,12 +554,14 @@ static void mp_audio_task(void *arg)
         aud_cmd_t cmd = AUD_CMD_NONE;
         char path[128] = {0};
         bool loop = false;
+        uint32_t start_ms = 0;
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
         cmd = s_req_cmd;
         s_req_cmd = AUD_CMD_NONE;
         snprintf(path, sizeof(path), "%s", s_req_path);
         loop = s_req_loop;
+        start_ms = s_req_start_ms;
         s_abort = false;
         xSemaphoreGive(s_lock);
 
@@ -470,13 +572,15 @@ static void mp_audio_task(void *arg)
 
         s_playing = true;
         if (cmd == AUD_CMD_WAV) {
-            if (!play_wav_file(path, loop) && !s_abort) {
+            if (!play_wav_file(path, loop, start_ms) && !s_abort) {
                 play_word_cue();
             }
         } else if (cmd == AUD_CMD_CUE) {
-            if (path[0] == '\0' || !play_wav_file(path, false)) {
+            if (path[0] == '\0' || !play_wav_file(path, false, 0)) {
                 play_word_cue();
             }
+        } else if (cmd == AUD_CMD_BEEP) {
+            play_alarm_notes(loop);
         }
         s_playing = false;
     }
@@ -580,7 +684,7 @@ bool mp_audio_init(void)
     return true;
 }
 
-static void dispatch_cmd(aud_cmd_t cmd, const char *path, bool loop)
+static void dispatch_cmd(aud_cmd_t cmd, const char *path, bool loop, uint32_t start_ms)
 {
     if (!mp_audio_init() || !s_task) return;
     s_abort = true;
@@ -592,15 +696,70 @@ static void dispatch_cmd(aud_cmd_t cmd, const char *path, bool loop)
         s_req_path[0] = '\0';
     }
     s_req_loop = loop;
+    s_req_start_ms = start_ms;
     xSemaphoreGive(s_lock);
     xTaskNotifyGive(s_task);
 }
 
 bool mp_audio_play_wav(const char *path, bool loop)
 {
+    return mp_audio_play_wav_at(path, loop, 0);
+}
+
+bool mp_audio_play_wav_at(const char *path, bool loop, uint32_t start_ms)
+{
     if (!path || !path[0]) return false;
-    dispatch_cmd(AUD_CMD_WAV, path, loop);
+    dispatch_cmd(AUD_CMD_WAV, path, loop, start_ms);
     return s_hw_ok;
+}
+
+bool mp_audio_probe_duration(const char *path, uint32_t *total_ms)
+{
+    if (!path || !path[0] || !total_ms) return false;
+    *total_ms = 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+
+    uint8_t hdr[16];
+    bool ok = false;
+    if (fread(hdr, 1, 16, fp) == 16) {
+        if (memcmp(hdr, "IMA4", 4) == 0) {
+            uint32_t rate = rd_le32(hdr + 4);
+            if (rate < 8000 || rate > 48000) rate = 16000;
+            uint32_t samples = rd_le32(hdr + 8);
+            if (samples == 0 && fseek(fp, 0, SEEK_END) == 0) {
+                long size = ftell(fp);
+                if (size > 16) samples = (uint32_t)(size - 16) * 2u;
+            }
+            if (samples) {
+                *total_ms = (uint32_t)(((uint64_t)samples * 1000u) / rate);
+                ok = true;
+            }
+        } else if (memcmp(hdr, "RIFF", 4) == 0 && memcmp(hdr + 8, "WAVE", 4) == 0) {
+            wav_info_t w;
+            if (wav_parse(fp, &w)) {
+                uint32_t byte_rate = w.rate * (uint32_t)w.channels * 2u;
+                if (byte_rate) {
+                    *total_ms = (uint32_t)(((uint64_t)w.data_len * 1000u) / byte_rate);
+                    ok = true;
+                }
+            }
+        }
+    }
+    fclose(fp);
+    return ok;
+}
+
+bool mp_audio_get_progress(uint32_t *pos_ms, uint32_t *total_ms)
+{
+    if (pos_ms) *pos_ms = s_pos_ms;
+    if (total_ms) *total_ms = s_total_ms;
+    return s_total_ms != 0;
+}
+
+uint8_t mp_audio_get_volume(void)
+{
+    return s_volume;
 }
 
 void mp_audio_play_word(const char *word)
@@ -618,7 +777,12 @@ void mp_audio_play_word(const char *word)
             snprintf(path, sizeof(path), "/sdcard/vocab_audio/%s.wav", low);
         }
     }
-    dispatch_cmd(AUD_CMD_CUE, path, false);
+    dispatch_cmd(AUD_CMD_CUE, path, false, 0);
+}
+
+void mp_audio_beep(bool loop)
+{
+    dispatch_cmd(AUD_CMD_BEEP, NULL, loop, 0);
 }
 
 void mp_audio_stop(void)

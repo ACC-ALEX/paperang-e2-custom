@@ -2,7 +2,7 @@
 
 本文记录原版 Telink Miaopaper 固件与网页控制台 `MiaoPaper.html` 的静态契约，用于追溯协议兼容边界与核心算法来源。本契约基于原工作区参考仓库 `refs/Miaopaper`（Git 提交 `1ef51c01778651030b012840149e84e55307cdc9`，日期 `2026-08-27`，提交标题 `ebook: unlock/scene changes always full-refresh`，参考仓库不随本公开仓库分发）只读源码梳理而成，未在 Telink 原机编译或实测。
 
-现行 `miaopaper_e2_e2s` 固件（v1.2.2）的协议实现、按键交互与系统设计以 [PROTOCOL.md](../PROTOCOL.md)、[KEYMAP.md](../KEYMAP.md) 和 [DESIGN.md](../DESIGN.md) 为准。本文第 10 节附有原版契约与现行固件实现的逐项对照。
+现行 `miaopaper_e2_e2s` 固件（v2.1.7）的协议实现、按键交互与系统设计以 [PROTOCOL.md](../PROTOCOL.md)、[KEYMAP.md](../KEYMAP.md) 和 [DESIGN.md](../DESIGN.md) 为准。本文第 10 节附有原版契约与现行固件实现的逐项对照。
 
 本文对源码位置采用以下约定：`Firmware/src/xxx.c:NN` 指原版参考仓库内对应文件与行号；`web(MiaoPaper.html):NN` 指原版网页控制端对应行号。文中所有字节格式、状态迁移与分页算法均以原版代码静态阅读为准；像素坐标仅作结构占位参考。
 
@@ -494,13 +494,13 @@ GATT Device Name 特征固定为 `"ESL"`（`app_att.c:58`），广播名称格�
 
 ---
 
-## 10. 与现行固件 `miaopaper_e2_e2s` v1.2.2 的实现对照
+## 10. 与现行固件 `miaopaper_e2_e2s` v2.1.7 的实现对照
 
 本工程在兼容原版核心书目、排版、分页及通信基础协议的同时，针对 ESP32-S3 硬件特性（双 OTA 槽、SD NAND、五键、E2 与 E2S 双面板及 AW2023 背光）做了多项收敛与功能演进，具体差异与实现现状如下。
 
-| 对比维度 | Telink 原版基线 | 现行 `miaopaper_e2_e2s` v1.2.2 实现 |
+| 对比维度 | Telink 原版基线 | 现行 `miaopaper_e2_e2s` v2.1.7 实现 |
 |---|---|---|
-| 蓝牙名与服务 | `MPP_` 加 MAC 后 3 字节；`0x221F`、`0x331F`、`0x1F10`、`0x1F1F`、`0x180F` | 29 B 主广播直接带名称 `MPP_E2S`，广播周期 300 ms；保留 `0x221F`、`0x331F`、`0x1F10`、`0x1F1F`、`0x180F` 与 `0x2A19` 并开启设备端主动 MTU 协商；新增 `mp_ble_stop()` 和 `mp_ble_start()` 自愈以及 2 分钟、10 分钟自动断关策略 |
+| 蓝牙名与服务 | `MPP_` 加 MAC 后 3 字节；`0x221F`、`0x331F`、`0x1F10`、`0x1F1F`、`0x180F` | 29 B 主广播直接带名称 `MPP_E2S`，广播周期 100 ms；保留 `0x221F`、`0x331F`、`0x1F10`、`0x1F1F`、`0x180F` 与 `0x2A19` 并开启设备端主动 MTU 协商；新增 `mp_ble_stop()` 和 `mp_ble_start()` 自愈以及 2 分钟、10 分钟自动断关策略 |
 | 存储媒介与槽位上限 | 外部 Flash 固定 8 槽 × 32 B + 512 × 8 B 进度环 | SD NAND `/sdcard/mp/` 独立文件管理；`catalog.bin` 按 8 槽步进动态扩容至 `0xFFFE` 槽（旧 8 槽格式无损兼容）；`progress.bin` 按槽定长 8 B（`idx` 拆至 `[1]` 与 `[6]`），`.tmp`、`.bak`、`.bad` 原子保存目录，增加 `toc<slot>.bin` 自动章节索引与 `stats.bin` 阅读统计 |
 | 传书及字库长度校验 | `0x12` 与 `0x18` 不对比 `written == total` | `mp_store` 强制记录 `declared_len` 拒绝空洞写并在结束时校验 `fstat` 大小，不完整传输不标记 `DONE`；目录 `enc` 与 `title_len` 兼容同时支持 16-bit 动态槽号向上兼容扩展 |
 | 原地固件升级与恢复 | 基于原版 `custom_otaWrite()`（占非 `0x10..0x44`） | 放弃早期构想的 `0x1B`/`0x22`/`0x36`/`0x37` 扩展字，将 `0x50..0x54` 用于面向 ESP32-S3 双 OTA 槽的原生蓝牙原地升级，配合 `recovery` 组件切回原厂固件槽 |

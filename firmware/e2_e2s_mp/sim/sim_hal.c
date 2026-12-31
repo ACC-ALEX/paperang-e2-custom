@@ -34,6 +34,7 @@
 #include "esp_flash_chips/spi_flash_chip_driver.h"
 #include "esp_image_format.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_newlib.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -575,7 +576,7 @@ void sim_hal_init(void)
     memset(&s_app_desc, 0, sizeof(s_app_desc));
     s_app_desc.magic_word = ESP_APP_DESC_MAGIC_WORD;
     snprintf(s_app_desc.project_name, sizeof(s_app_desc.project_name), "miaopaper_e2_e2s");
-    snprintf(s_app_desc.version, sizeof(s_app_desc.version), "1.2.0");
+    snprintf(s_app_desc.version, sizeof(s_app_desc.version), "2.1.7");
     snprintf(s_app_desc.date, sizeof(s_app_desc.date), "Nov 27 2026");
     snprintf(s_app_desc.time, sizeof(s_app_desc.time), "04:00:00");
     snprintf(s_app_desc.idf_ver, sizeof(s_app_desc.idf_ver), "v6.1.1");
@@ -2176,4 +2177,15 @@ size_t sim_build_esp_image(uint8_t *out, size_t cap,
         sim_sha256(out, chk_end, out + chk_end);
     }
     return total;
+}
+
+
+/* esp_mac.h shim：固定一个可预测的蓝牙地址，供关于页/协议测试使用。 */
+esp_err_t esp_read_mac(uint8_t *mac, esp_mac_type_t type)
+{
+    (void)type;
+    if (!mac) return ESP_ERR_INVALID_ARG;
+    static const uint8_t k_mac[6] = {0xE2, 0x0B, 0x00, 0x12, 0x34, 0x56};
+    memcpy(mac, k_mac, sizeof(k_mac));
+    return ESP_OK;
 }

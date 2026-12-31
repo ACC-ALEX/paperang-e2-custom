@@ -92,7 +92,7 @@ def literals(path):
 
 
 UI_FILES = {"main/mp_ui.c", "main/mp_hints.c", "main/mp_app.c"}
-ASCII_SCREEN = {"Miaopaper E2S", "Miaopaper E2"}
+ASCII_SCREEN = {"Paperang E2S", "Paperang E2", "Miaopaper E2S", "Miaopaper E2"}
 
 bad = 0
 count = 0

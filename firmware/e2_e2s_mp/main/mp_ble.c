@@ -383,7 +383,7 @@ static void adv_apply(void)
             memset(&p, 0, sizeof p);
             p.conn_mode = BLE_GAP_CONN_MODE_UND;
             p.disc_mode = BLE_GAP_DISC_MODE_GEN;
-            p.itvl_min = MP_BLE_ADV_ITVL; /* 480 × 0.625 ms = 300 ms */
+            p.itvl_min = MP_BLE_ADV_ITVL; /* 160 × 0.625 ms = 100 ms */
             p.itvl_max = MP_BLE_ADV_ITVL;
             rc = ble_gap_adv_start(s_addr_type, NULL, BLE_HS_FOREVER, &p,
                                    gap_event, NULL);

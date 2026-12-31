@@ -10,8 +10,10 @@
  *   font.bin        上传字库（可选，默认使用内置 HZK16）
  *   lock.bin        4000 B 锁屏图 + 0xAA 标志 @0x0FF0
  *   progress.bin    N × 8 B {0x5A, idx_lo, pos[4], idx_hi, xor}
- *   settings.bin    蓝牙/锁屏/局刷/GC/锁屏展示/背光/阅读方向设置
+ *   settings.bin    32 B：前 16 B 为蓝牙/锁屏/局刷/GC/锁屏展示/背光/阅读方向等，
+ *                   后 16 B 为音量块（"MPV1" + volume + CRC；旧 16 B 文件兼容）
  *   stats.bin       累计阅读统计（累计阅读秒数 / 累计阅读字数）
+ *   vocab.bin       背单词进度（最多 8 本，每本 2 个 32 位已认识/错词位图）
  *
  * 仅写 /sdcard/mp，不碰 NVS 与内部 Flash。
  */
@@ -44,7 +46,7 @@
 #define MP_READ_DIR_LANDSCAPE 0  /* 阅读方向：横屏（默认） */
 #define MP_READ_DIR_PORTRAIT  1  /* 阅读方向：竖屏（顺时针旋转 90 度阅读） */
 
-#define MP_WP_SLOT_COUNT      3  /* 固定 3 张锁屏壁纸槽 */
+#define MP_WP_SLOT_COUNT      10 /* 10 个壁纸槽（无内置预设） */
 #define MP_CLOCK_STYLE_COUNT  5  /* 5 款锁屏时间样式 */
 #define MP_VOCAB_MODE_EN2CN   0  /* 看英想中 */
 #define MP_VOCAB_MODE_CN2EN   1  /* 看中想英 */
@@ -69,6 +71,9 @@ typedef struct {
     uint8_t clock_style;       /* 锁屏时间样式：0..4 */
     uint8_t active_wp_slot;    /* 当前启用壁纸槽：0..2 */
     uint8_t vocab_mode;        /* 背词模式：0=看英想中, 1=看中想英 */
+    uint8_t volume;            /* 全局音量 0..100（音乐/发音共用） */
+    uint8_t ble_timeout_idx;   /* 蓝牙启用时间：0=永不,1=5m,2=10m,3=30m,4=60m */
+    uint8_t clock_mode;        /* 锁屏时钟模式：0=壁纸 1=常显时钟 */
 } mp_settings_t;
 
 typedef struct {
@@ -106,12 +111,12 @@ int mp_store_compact(void);
 int mp_store_read_book(uint16_t idx, uint32_t off, void *buf, size_t len);
 uint32_t mp_store_book_size(uint16_t idx);
 
-/* 锁屏图（支持 3 个独立槽位 0..2；旧接口默认操作 active_wp_slot）。 */
+/* 锁屏图（支持 10 个独立槽位 0..9；旧接口默认操作 active_wp_slot）。 */
 bool mp_store_lock_valid(void);
 bool mp_store_lock_valid_slot(uint8_t slot);
 int mp_store_lock_begin(void);
 int mp_store_lock_write(uint32_t off, const void *buf, size_t len);
-int mp_store_lock_finish(void);
+int mp_store_lock_finish(uint8_t slot);
 int mp_store_lock_read(uint8_t *buf, size_t len);
 int mp_store_lock_read_slot(uint8_t slot, uint8_t *buf, size_t len);
 
@@ -129,6 +134,11 @@ bool mp_progress_load(uint16_t idx, uint32_t *pos);
 void mp_settings_defaults(void);
 int mp_settings_load(void);
 int mp_settings_save(void);
+
+/* 背单词进度：按词书内容/路径哈希 key 保存 32 位已认识/错词位图。 */
+int mp_store_vocab_load(uint32_t key, uint32_t *known, uint32_t *wrong);
+int mp_store_vocab_save(uint32_t key, uint32_t known, uint32_t wrong);
+void mp_store_vocab_clear(uint32_t key);
 
 /* 阅读统计：只写 /sdcard/mp/stats.bin。 */
 void mp_stats_defaults(void);

@@ -19,6 +19,7 @@ idf_component_register(
          "mp_ota.c"
          "mp_toc.c"
          "mp_custom.c"
+         "mp_apps.c"
          "mp_audio.c"
     INCLUDE_DIRS "."
     # Public: the mp_* headers are included across the modules and by main.c,

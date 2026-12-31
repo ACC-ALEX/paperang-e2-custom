@@ -38,6 +38,9 @@ static const char *TAG = "mp_store";
 #define MP_PROGRESS MP_DIR "/progress.bin"
 #define MP_SETTINGS MP_DIR "/settings.bin"
 #define MP_STATS MP_DIR "/stats.bin"
+#define MP_VOCAB_PROGRESS MP_DIR "/vocab.bin"
+#define MP_VOCAB_TMP MP_DIR "/vocab.tmp"
+#define MP_VOCAB_BAK MP_DIR "/vocab.bak"
 #define MP_CLOCK MP_DIR "/clock.bin"
 #define MP_CLOCK_TMP MP_DIR "/clock.tmp"
 #define MP_CLOCK_BAK MP_DIR "/clock.bak"
@@ -53,6 +56,11 @@ static const char *TAG = "mp_store";
 #define SETTINGS_MAGIC1 'P'
 #define SETTINGS_MAGIC2 'S'
 #define SETTINGS_MAGIC3 '1'
+/* settings.bin 第二块（偏移 16）：旧版 16 B 文件保持可读；新固件追加音量块。 */
+#define SETTINGS_VOL_MAGIC0 'M'
+#define SETTINGS_VOL_MAGIC1 'P'
+#define SETTINGS_VOL_MAGIC2 'V'
+#define SETTINGS_VOL_MAGIC3 '1'
 #define STATS_MAGIC0 'M'
 #define STATS_MAGIC1 'P'
 #define STATS_MAGIC2 'R'
@@ -61,6 +69,17 @@ static const char *TAG = "mp_store";
 #define CLOCK_MAGIC1 'P'
 #define CLOCK_MAGIC2 'C'
 #define CLOCK_MAGIC3 '1'
+
+/* vocab.bin: 8 B 头("MPW1", count, 0, 0, CRC) + N x 16 B
+ * {key_le32, known_mask_le32, wrong_mask_le32, 0}。 */
+#define VOCAB_MAGIC0 'M'
+#define VOCAB_MAGIC1 'P'
+#define VOCAB_MAGIC2 'W'
+#define VOCAB_MAGIC3 '1'
+#define VOCAB_MAX_RECORDS 8u
+#define VOCAB_HDR_BYTES 8u
+#define VOCAB_REC_BYTES 16u
+#define VOCAB_FILE_BYTES (VOCAB_HDR_BYTES + VOCAB_MAX_RECORDS * VOCAB_REC_BYTES)
 
 const uint16_t mp_sleep_timeout_s[MP_SLEEP_TIMEOUT_COUNT] = {60, 120, 180, 300};
 const uint16_t mp_gc_interval[MP_GC_INTERVAL_COUNT] = {10, 20, 50, 100};
@@ -904,9 +923,12 @@ static bool lock_cov_complete(void)
 
 static const char *lock_slot_path(uint8_t slot)
 {
-    if (slot == 1u) return MP_DIR "/lock1.bin";
-    if (slot == 2u) return MP_DIR "/lock2.bin";
-    return MP_LOCK;
+    static char path[40];
+    if (slot == 0u) {
+        return MP_LOCK;
+    }
+    snprintf(path, sizeof(path), MP_DIR "/lock%u.bin", (unsigned)(slot % MP_WP_SLOT_COUNT));
+    return path;
 }
 
 bool mp_store_lock_valid_slot(uint8_t slot)
@@ -988,7 +1010,7 @@ int mp_store_lock_write(uint32_t off, const void *buf, size_t len)
     return rc;
 }
 
-int mp_store_lock_finish(void)
+int mp_store_lock_finish(uint8_t slot)
 {
     int fd = -1;
     int rc = -1;
@@ -1026,7 +1048,7 @@ int mp_store_lock_finish(void)
     fd = -1;
 
     (void)unlink(MP_LOCK_BAK);
-    const char *dst_path = lock_slot_path(mp_settings.active_wp_slot);
+    const char *dst_path = lock_slot_path(slot);
     struct stat st;
     if (stat(dst_path, &st) == 0 && rename(dst_path, MP_LOCK_BAK) != 0) {
         set_err("lock bak rename failed");
@@ -1244,20 +1266,30 @@ void mp_settings_defaults(void)
     mp_settings.clock_style = 0;            /* 默认样式 0: 极简大字 */
     mp_settings.active_wp_slot = 0;         /* 默认壁纸槽 1 */
     mp_settings.vocab_mode = MP_VOCAB_MODE_EN2CN;
+    mp_settings.volume = 70;
+    mp_settings.ble_timeout_idx = 0;    /* 默认永不关闭 */
+    mp_settings.clock_mode = 0;         /* 默认壁纸锁屏 */
 }
 
 int mp_settings_load(void)
 {
-    uint8_t buf[16];
+    uint8_t buf[32];
     bool ok = false;
+    bool vol_ok = false;
+    memset(buf, 0, sizeof(buf));
     if (take() != 0) {
         return -1;
     }
     int fd = open(MP_SETTINGS, O_RDONLY);
     if (fd >= 0) {
-        ok = read_all(fd, buf, sizeof(buf)) == 0 && buf[0] == SETTINGS_MAGIC0 &&
+        ok = read_all(fd, buf, 16) == 0 && buf[0] == SETTINGS_MAGIC0 &&
              buf[1] == SETTINGS_MAGIC1 && buf[2] == SETTINGS_MAGIC2 &&
              buf[3] == SETTINGS_MAGIC3 && buf[15] == settings_crc(buf, 15);
+        if (ok && read_all(fd, buf + 16, 16) == 0) {
+            vol_ok = buf[16] == SETTINGS_VOL_MAGIC0 && buf[17] == SETTINGS_VOL_MAGIC1 &&
+                     buf[18] == SETTINGS_VOL_MAGIC2 && buf[19] == SETTINGS_VOL_MAGIC3 &&
+                     buf[31] == settings_crc(buf + 16, 15);
+        }
         close(fd);
     }
     if (ok) {
@@ -1276,6 +1308,9 @@ int mp_settings_load(void)
         mp_settings.active_wp_slot = buf[13] % MP_WP_SLOT_COUNT;
         mp_settings.vocab_mode =
             (buf[14] == MP_VOCAB_MODE_CN2EN) ? MP_VOCAB_MODE_CN2EN : MP_VOCAB_MODE_EN2CN;
+        mp_settings.volume = vol_ok ? (buf[20] > 100u ? 100u : buf[20]) : 70u;
+        mp_settings.ble_timeout_idx = vol_ok ? (buf[21] % 5u) : 0u;
+        mp_settings.clock_mode = (vol_ok && buf[22] == 1u) ? 1u : 0u;
     }
     give();
     if (ok) {
@@ -1287,7 +1322,7 @@ int mp_settings_load(void)
 
 int mp_settings_save(void)
 {
-    uint8_t buf[16];
+    uint8_t buf[32];
     if (take() != 0) {
         return -1;
     }
@@ -1315,6 +1350,16 @@ int mp_settings_save(void)
                   ? MP_VOCAB_MODE_CN2EN
                   : MP_VOCAB_MODE_EN2CN;
     buf[15] = settings_crc(buf, 15);
+
+    /* 第二块：全局音量（旧固件只读前 16 B，忽略本块）。 */
+    buf[16] = SETTINGS_VOL_MAGIC0;
+    buf[17] = SETTINGS_VOL_MAGIC1;
+    buf[18] = SETTINGS_VOL_MAGIC2;
+    buf[19] = SETTINGS_VOL_MAGIC3;
+    buf[20] = mp_settings.volume > 100u ? 100u : mp_settings.volume;
+    buf[21] = mp_settings.ble_timeout_idx % 5u;
+    buf[22] = mp_settings.clock_mode ? 1u : 0u;
+    buf[31] = settings_crc(buf + 16, 15);
 
     (void)unlink(MP_SETTINGS);
     int fd = open(MP_SETTINGS, O_WRONLY | O_CREAT, 0666);
@@ -1476,4 +1521,142 @@ int mp_clock_save(uint32_t unix_s)
     }
     give();
     return rc;
+}
+
+/* ---- 背单词进度（/sdcard/mp/vocab.bin） ---- */
+
+static uint8_t vocab_read_records_locked(uint8_t *buf)
+{
+    memset(buf, 0, VOCAB_FILE_BYTES);
+    int fd = open(MP_VOCAB_PROGRESS, O_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    bool ok = read_all(fd, buf, VOCAB_FILE_BYTES) == 0 &&
+              buf[0] == VOCAB_MAGIC0 && buf[1] == VOCAB_MAGIC1 &&
+              buf[2] == VOCAB_MAGIC2 && buf[3] == VOCAB_MAGIC3 &&
+              buf[4] <= VOCAB_MAX_RECORDS &&
+              buf[7] == settings_crc(buf, 7);
+    close(fd);
+    if (!ok) {
+        memset(buf, 0, VOCAB_FILE_BYTES);
+        return 0;
+    }
+    return buf[4];
+}
+
+static int vocab_write_records_locked(uint8_t *buf, uint8_t count)
+{
+    buf[0] = VOCAB_MAGIC0;
+    buf[1] = VOCAB_MAGIC1;
+    buf[2] = VOCAB_MAGIC2;
+    buf[3] = VOCAB_MAGIC3;
+    buf[4] = count;
+    buf[5] = 0;
+    buf[6] = 0;
+    buf[7] = settings_crc(buf, 7);
+
+    int rc = -1;
+    int fd = open(MP_VOCAB_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        if (write_all(fd, buf, VOCAB_FILE_BYTES) == 0 && fsync(fd) == 0) {
+            rc = 0;
+        }
+        if (close(fd) != 0) {
+            rc = -1;
+        }
+    }
+    if (rc == 0) {
+        (void)unlink(MP_VOCAB_BAK);
+        struct stat st;
+        if (stat(MP_VOCAB_PROGRESS, &st) == 0) {
+            (void)rename(MP_VOCAB_PROGRESS, MP_VOCAB_BAK);
+        }
+        if (rename(MP_VOCAB_TMP, MP_VOCAB_PROGRESS) != 0) {
+            (void)rename(MP_VOCAB_BAK, MP_VOCAB_PROGRESS);
+            (void)unlink(MP_VOCAB_TMP);
+            rc = -1;
+        } else {
+            sync_dir();
+        }
+    } else {
+        (void)unlink(MP_VOCAB_TMP);
+    }
+    return rc;
+}
+
+int mp_store_vocab_load(uint32_t key, uint32_t *known, uint32_t *wrong)
+{
+    if (known) *known = 0;
+    if (wrong) *wrong = 0;
+    uint8_t buf[VOCAB_FILE_BYTES];
+    if (take() != 0) {
+        return -1;
+    }
+    uint8_t count = vocab_read_records_locked(buf);
+    bool found = false;
+    for (uint8_t i = 0; i < count; i++) {
+        const uint8_t *r = buf + VOCAB_HDR_BYTES + (size_t)i * VOCAB_REC_BYTES;
+        if (rd_le32(r) == key) {
+            if (known) *known = rd_le32(r + 4);
+            if (wrong) *wrong = rd_le32(r + 8);
+            found = true;
+            break;
+        }
+    }
+    give();
+    return found ? 0 : -1;
+}
+
+int mp_store_vocab_save(uint32_t key, uint32_t known, uint32_t wrong)
+{
+    uint8_t buf[VOCAB_FILE_BYTES];
+    if (take() != 0) {
+        return -1;
+    }
+    uint8_t count = vocab_read_records_locked(buf);
+    uint8_t pos = count;
+    for (uint8_t i = 0; i < count; i++) {
+        const uint8_t *r = buf + VOCAB_HDR_BYTES + (size_t)i * VOCAB_REC_BYTES;
+        if (rd_le32(r) == key) {
+            pos = i;
+            break;
+        }
+    }
+    if (known == 0 && wrong == 0) {
+        /* 清空该词书记录。 */
+        if (pos < count) {
+            for (uint8_t i = pos; i + 1u < count; i++) {
+                memmove(buf + VOCAB_HDR_BYTES + (size_t)i * VOCAB_REC_BYTES,
+                        buf + VOCAB_HDR_BYTES + (size_t)(i + 1u) * VOCAB_REC_BYTES,
+                        VOCAB_REC_BYTES);
+            }
+            count--;
+        }
+    } else {
+        if (pos == count) {
+            if (count == VOCAB_MAX_RECORDS) {
+                memmove(buf + VOCAB_HDR_BYTES,
+                        buf + VOCAB_HDR_BYTES + VOCAB_REC_BYTES,
+                        (size_t)(VOCAB_MAX_RECORDS - 1u) * VOCAB_REC_BYTES);
+                pos = (uint8_t)(VOCAB_MAX_RECORDS - 1u);
+                count = VOCAB_MAX_RECORDS;
+            } else {
+                count++;
+            }
+        }
+        uint8_t *r = buf + VOCAB_HDR_BYTES + (size_t)pos * VOCAB_REC_BYTES;
+        wr_le32(r, key);
+        wr_le32(r + 4, known);
+        wr_le32(r + 8, wrong);
+        wr_le32(r + 12, 0);
+    }
+    int rc = vocab_write_records_locked(buf, count);
+    give();
+    return rc;
+}
+
+void mp_store_vocab_clear(uint32_t key)
+{
+    (void)mp_store_vocab_save(key, 0, 0);
 }

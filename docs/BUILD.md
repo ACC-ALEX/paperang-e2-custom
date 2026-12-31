@@ -44,7 +44,7 @@ firmware/e2_e2s_mp/
 │   ├── recovery/              # 双重校验后写 otadata 切回原厂固件
 │   ├── storage/               # SDMMC 挂载、电源开关 GPIO34 与轻睡引脚锁存
 │   └── text/                  # 内嵌 HZK16（261,696 B）与 GB2312 映射表
-├── sim/                       # 本机模拟器、30 帧黄金哈希、ASan 固件回归与 EPD 回归
+├── sim/                       # 本机模拟器、33 帧黄金哈希、ASan 固件回归与 EPD 回归
 └── tools/                     # build.sh、flash_app.sh、check_copy.sh、截图合成脚本
 ```
 
@@ -61,13 +61,13 @@ cd firmware/e2_e2s_mp
 
 `tools/build.sh` 支持将常规子命令透传给 `idf.py`（例如 `./tools/build.sh size` 或 `./tools/build.sh fullclean build`）。脚本会核对当前工程名为 `miaopaper_e2_e2s`，并拦截所有向设备写入数据的 `idf.py` 子命令（`flash`、`app-flash`、`bootloader-flash`、`partition-table-flash`、`otadata-flash`、`erase-flash`、`erase-otadata`、`read-otadata` 和 `dfu`），检测到即以退出码 3 拒绝执行。
 
-`main/CMakeLists.txt` 显式列出了全部 11 个 `.c` 源文件。版本号（当前 `1.2.2`）定义在 `firmware/e2_e2s_mp/CMakeLists.txt` 的 `PROJECT_VER` 中。版本 `1.2.2` 构建产物 `build/miaopaper_e2_e2s.bin` 体积为 980,496 B（`0xef610`），单槽 `0x1F0000` 剩余 1,051,120 B（约 51.7%）。
+`main/CMakeLists.txt` 显式列出了全部 15 个 `.c` 源文件（含 2.1.7 新增的 `mp_apps.c`）。版本号（当前 `2.1.7`）定义在 `firmware/e2_e2s_mp/CMakeLists.txt` 的 `PROJECT_VER` 中。当前 `PROJECT_VER` 为 `2.1.7`；构建产物 `build/miaopaper_e2_e2s.bin` 须小于单槽上限 `0x1F0000`（2,031,616 B）。最近一次发布镜像 `releases/miaopaper_e2_e2s.bin` 为 1,643,360 B（1.5.5 构建，余 388,256 B / 19.1%），2.1.7 以重新构建后的实际输出为准。
 
 IDF 在构建末尾会按例打印 `To flash, run: idf.py flash` 以及包含 Bootloader、分区表和 `otadata` 的 `esptool` 命令。这是 ESP-IDF 的通用提示，不适用于本设备的安全刷写规范。
 
 ### 2. 构建配套 Android 应用
 
-配套应用工程位于 `app/E2SFlash`（包名 `com.zxg.miaopaperflash`，版本 `1.2`），集成了固件刷入、原厂恢复、TXT 传书以及锁屏图编辑上传功能（v1.2 已移除 App 内设备书库管理，书籍删除直接在阅读器上完成）。使用以下命令行构建安装包：
+配套应用工程位于 `app/E2SFlash`（包名 `com.zxg.miaopaperflash`，版本 `2.1.7`（versionCode 45）），集成了固件刷入、原厂恢复、TXT 传书以及锁屏图编辑上传功能（v1.2 已移除 App 内设备书库管理，书籍删除直接在阅读器上完成）。使用以下命令行构建安装包：
 
 ```sh
 gradle --no-daemon -p app/E2SFlash clean :app:assembleRelease
@@ -130,12 +130,12 @@ sh sim/run.sh --check
 
 `HEAD 5e4b950` 上运行该命令实测包含以下 4 项验证与结果：
 
-| 验证阶段 | 执行内容 | 当前实测基线 |
+| 验证阶段 | 执行内容 | 最近验证基线（1.5.5 时期） |
 |---|---|---|
-| UI 像素哈希校验 | 编译真源码 `mp_ui.c` 与 `mp_hints.c`，比对全部渲染帧与 `sim/expected.h` 黄金哈希 | 30 帧全部通过（0 失败） |
-| 屏显文案 lint | 运行 `tools/check_copy.sh`，检查禁用词、英文键名、存储卡字样及像素宽度预算 | 390 个字面量通过（11 个 `main/*.c` 文件） |
-| 全链路固件回归 | 运行 `sim_fw_regress`（GCC ASan + UBSan + 多进程 fork 隔离，实际编译 `mp_app.c`、`mp_store.c`、`mp_toc.c`、`mp_ota.c`、`recovery.c`、`power_filter.c`） | 21 个用例全部通过（`T01a` 到 `T18`） |
-| 电子纸协议回归 | 运行 `sim_epd_regress`（真实编译 `epd.c`，校验 SPI3 时序与 BUSY 等待行为） | 6 个用例全部通过（`E1` 到 `E6`） |
+| UI 像素哈希校验 | 编译真源码 `mp_ui.c` 与 `mp_hints.c`，比对全部渲染帧与 `sim/expected.h` 黄金哈希 | 33 帧（2.1.7 关于页改动后 `expected.h` 待重新生成） |
+| 屏显文案 lint | 运行 `tools/check_copy.sh`，检查禁用词、英文键名、存储卡字样及像素宽度预算 | 846 个字面量通过（15 个 `main/*.c` 文件） |
+| 全链路固件回归 | 运行 `sim_fw_regress`（GCC ASan + UBSan + 多进程 fork 隔离，实际编译 `mp_app.c`、`mp_store.c`、`mp_toc.c`、`mp_ota.c`、`recovery.c`、`power_filter.c`） | 历史基线 28 个用例（`T01a` 到 `T28`，2.1.7 改动后待重跑） |
+| 电子纸协议回归 | 运行 `sim_epd_regress`（真实编译 `epd.c`，校验 SPI3 时序与 BUSY 等待行为） | 5 个用例全部通过（`E1`、`E3`–`E6`） |
 
 要导出全部 30 张渲染单帧 PNG 与预览总表并合成 README 预览图（需安装 Noto Sans CJK SC 字体）：
 
@@ -160,7 +160,7 @@ cd firmware/e2_e2s_mp
 
 | 验证类别 | 本机已覆盖内容（`sim/run.sh --check`） | 仍需真机实机验证内容 |
 |---|---|---|
-| 显示与排版 | 30 帧精确像素哈希、390 条文案规则、OED 5×56 B LUT 与 BUSY_N 指令序列、BOE 时序无回归、页内合并 GC 策略 | BOE 与 OED 真机物理屏幕显像、残影表现、环境温度下刷新速度 |
+| 显示与排版 | 33 帧精确像素哈希、全部文案规则、OED 5×56 B LUT 与 BUSY_N 指令序列、BOE 时序无回归、页内合并 GC 策略 | BOE 与 OED 真机物理屏幕显像、残影表现、环境温度下刷新速度 |
 | 存储与状态机 | 20 本以上动态扩容、`catalog.bak` 掉电恢复、`toc` 缓存 CRC 失效重建、恢复原厂武装门与 `otadata` 双扇区切换 | 真实 SD NAND 芯片电特性挂载与长期掉电耐久性 |
 | 原生 BLE OTA | 使用真实构建产物 `build/miaopaper_e2_e2s.bin` 进行 5 重预检、9 项安全拦截、暂存读写与 IRAM 自刷写模拟审计 | 真机蓝牙分片高速灌包、`0x53` 执行后真机 Mask ROM 覆写重启 |
 | 蓝牙与低功耗 | 蓝牙关闭重开与连接态清残留状态机、充放电防抖滤波、深睡跨重启双进程状态保持与时间基准保持 | 真机蓝牙关闭重开后手机 App 扫描发现、Tickless Light Sleep 与 Deep Sleep 实测电流、32.768 kHz 外部晶振长期走时漂移 |

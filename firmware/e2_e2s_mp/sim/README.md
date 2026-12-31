@@ -1,22 +1,25 @@
 # sim: 主机模拟器
 
 `sim/` 不用 ESP32、ESP-IDF 或 SDL。它用 gcc 编译真实的 `main/mp_ui.c`、
-`main/mp_hints.c`、`main/mp_font.c`、`main/mp_page.c`，加上
-`../e2s_reader/components/display/gfx.c`、`components/text/{text_font,
-text_encode,font8x16}.c` 和 `components/common/crc32.c`，渲染 250×122
-1bpp 帧，写成 PGM，再由 Pillow 拼成 PNG 和 contact sheet。
+`main/mp_hints.c`、`main/mp_custom.c`、`main/mp_apps.c`、`main/mp_font.c`、
+`main/mp_page.c`，加上 `../e2s_reader/components/display/gfx.c`、
+`components/text/{text_font,text_encode,font8x16}.c` 和
+`components/common/crc32.c`，渲染 250×122 1bpp 帧，写成 PGM，再由 Pillow 拼成
+PNG 和 contact sheet。
 
-它验证渲染层，不验证固件。`mp_app.c`、`mp_store.c`、`mp_ble.c` 和
-`main.c` 不参与编译。`mp_page.c` 参与编译，READ 三帧由真实分页器生成。
+它验证渲染层，不验证固件（ESP 依赖由 `sim_custom_stub.c` 提供）。
+`mp_app.c`、`mp_apps.c`、`mp_store.c`、`mp_ble.c` 和 `main.c` 不参与编译；
+`mp_apps.c` 以真实源码参与编译，但不含应用屏黄金帧用例。`mp_page.c` 参与
+编译，READ 三帧由真实分页器生成。
 
 ## 快速开始
 
 ```sh
 cd firmware/e2s_mp
 
-sim/run.sh --all                    # 编译 + 25 帧 + contact_sheet.png
+sim/run.sh --all                    # 编译 + 33 帧 + contact_sheet.png
 sim/run.sh --one clock              # 单帧
-sim/run.sh --check                  # 编译 + 版面断言 + 25 帧哈希 + 文案 lint
+sim/run.sh --check                  # 编译 + 版面断言 + 33 帧哈希 + 文案 lint
 sim/run.sh --all --out /tmp/mp_sim  # 指定输出目录
 sim/run.sh --all --no-build         # 复用 sim/build/sim_mp
 sim/run.sh --all --ui dummy --hints dummy   # 占位渲染器，只查管线
@@ -56,13 +59,14 @@ sim/run.sh --all --ui dummy --hints dummy   # 占位渲染器，只查管线
 | `contact_sheet.png` | 2 列网格，3×，标题条，顺序同 `order.txt` |
 | `order.txt` | 帧顺序 |
 
-帧共 27 个：
+帧共 33 个：
 
 ```
-clock select read_cn read_en read_end settings settings_off
-settings_scroll settings_e2 backlight backlight_popup book_info jump
-time_set time_done delete about about_e2 lock_img lock_stats lock_none
-no_lock_img empty error low_batt restore restore_ok
+clock select read_cn read_en read_end read_cn_port read_en_port
+settings settings_off settings_scroll settings_e2 backlight read_stats
+backlight_popup charge_popup book_info toc toc_empty jump time_set
+time_done delete about about_e2 lock_img lock_stats lock_none no_lock_img
+empty error low_batt restore restore_ok
 ```
 
 - `read_cn`、`read_en`、`read_end` 由真实 `mp_page_measure()` 从连排 3 遍的
@@ -99,7 +103,7 @@ no_lock_img empty error low_batt restore restore_ok
   `(247,119)` 是 2 px 进度条的底线，`(2,118)` 是已读部分。
 - SELECT 和 SETTINGS 的微圆角反色条、BOOK_INFO 的 2×2 按钮选中态、
   TIME_SET 的字段反色框都存在。
-- 25 帧 CRC32 与 `expected.h` 一致。
+- 33 帧 CRC32 与 `expected.h` 一致。
 - `sim/run.sh --check` 还会调用 `tools/check_copy.sh`，检查禁止词、
   英文键名、“插卡”措辞和宽度。
 
@@ -139,7 +143,7 @@ UI 的 ASCII 与大号时钟使用 `main/fonts/font_ui16.h` 和 `font_clock.h`�
 
 1. `mp_page.c` 只走正向分页。READ 三帧由真实 `mp_page_measure()` 从连排
    3 遍的书生成。上一页和历史栈不在本 sim 内。
-2. `expected.h` 是像素真源。25 帧各有一个 CRC32，由 `sim --hash` 生成。
+2. `expected.h` 是像素真源。33 帧各有一个 CRC32，由 `sim --hash` 生成。
    UI 改动后必须显式重新生成，否则失败。
 3. `SIM_UI_KIND` 不是显式失败条件。它只打印 `sim_ui: real` 或 `dummy`，
    但 `expected.h` 的哈希只匹配真实 UI。
@@ -150,14 +154,28 @@ UI 的 ASCII 与大号时钟使用 `main/fonts/font_ui16.h` 和 `font_clock.h`�
 6. Pillow 的 `ImageFont.load_default(size=...)` 需要 Pillow 10.1 以上。
    更老的版本会回退到无参默认字体，标题变小，但生成仍成功。
 7. 路径含空格用引号处理。超长路径会报错，不会静默写到错误位置。
+8. 按键/音量改动（`▭` 长按=全局音量、阅读键位重排、音乐 seek/进度条）
+   尚未回写固件回归用例：`sim_fw_regress.c` 的 T20/T21/T25 仍按旧
+   `bl_popup` 触发。另外 `sim/Makefile` 的 `FW_SRCS` 未包含
+   `main/mp_audio.c`、`main/mp_custom.c`，因此 `run.sh --check` 的
+   固件回归构架目前仍无法链接；`sim_mp` 本身可用（它已包含真实
+   `mp_custom.c`，ESP 依赖由 `sim_custom_stub.c` 提供）。
+9. 2.1.7 关于页新增第 2 页并改用 10px 小字，`about`/`about_e2` 黄金帧
+   已按新界面重生成；锁屏回退改用真实的 `mp_custom_render_lock`，
+   `lock_stats`/`lock_none` 帧哈希同步更新（时钟模式提示文案改为
+   `[▭]时钟  [◀]换表盘  长按[▶]解锁` 后）。`sim_store.c` 夹具已同步文案。
+10. 2.1.7 的 8 个应用子页（应用网格/日历/时钟/文件管理/计算器/秒表/倒数日/
+   备忘录）与动态设置行（时钟模式/蓝牙启用时间）尚未纳入 33 帧黄金集合；
+   `sim_store.c` 的设置夹具仍按旧行数构造，设置行渲染只由 `sim_mp` 的固定
+   夹具覆盖，不代表 `settings_items()` 的全部运行时分支。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
 | `Makefile` | gcc 编译真实 UI、字体、gfx、mp_page 和 sim 源，自动选择 real 或 dummy |
-| `sim_main.c` | 25 个视图模型经 `mp_ui_render()` 输出 PGM，并跑断言 |
-| `expected.h` | 25 帧 CRC32，由 `--hash` 生成 |
+| `sim_main.c` | 33 个视图模型经 `mp_ui_render()` 输出 PGM，并跑断言 |
+| `expected.h` | 33 帧 CRC32，由 `--hash` 生成 |
 | `sim_text.c/.h` | 读两份字体资产并调用 `text_assets_set_host()` |
 | `sim_store.c/.h` | 内存 fixture：3 本书、8 行设置、ABOUT、锁图、阅读行 |
 | `lock_demo.h` | 真实锁屏示例图的 4000 B 1bpp 数据，由 `tools/gen_lock_demo.py` 生成 |
@@ -168,7 +186,7 @@ UI 的 ASCII 与大号时钟使用 `main/fonts/font_ui16.h` 和 `font_clock.h`�
 
 ## 全链路固件回归测试（`sim_fw_regress`）
 
-除静态 30 帧 UI 渲染与像素黄金哈希回归外，`sim/` 现已内置**本机全链路固件行为回归测试套件**（`sim_fw_regress.c` + `sim_hal.c` + `host_inc/`），直接在 Linux 主机上编译真实生产核心源码：
+除静态 33 帧 UI 渲染与像素黄金哈希回归外，`sim/` 现已内置**本机全链路固件行为回归测试套件**（`sim_fw_regress.c` + `sim_hal.c` + `host_inc/`），直接在 Linux 主机上编译真实生产核心源码：
 
 - `main/mp_app.c`、`main/mp_store.c`、`main/mp_toc.c`、`main/mp_ota.c`
 - `main/mp_ui.c`、`main/mp_hints.c`、`main/mp_font.c`、`main/mp_page.c`
@@ -185,7 +203,7 @@ UI 的 ASCII 与大号时钟使用 `main/fonts/font_ui16.h` 和 `font_clock.h`�
 ```sh
 cd firmware/e2_e2s_mp
 
-sh sim/run.sh --check             # 一站式：30 帧 UI 校验 + 文案 lint + 17 项固件全链路回归
+sh sim/run.sh --check             # 一站式：33 帧 UI 校验 + 文案 lint + 17 项固件全链路回归
 sh sim/run.sh --regress           # 仅运行 17 项本机固件回归测试
 sh sim/run.sh --regress --only T11 # 仅运行单项（如真实镜像原地 BLE OTA 测试）
 make -C sim regress SANITIZE=0    # 关闭 Sanitizer 快速编译运行

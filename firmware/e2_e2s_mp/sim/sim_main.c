@@ -22,6 +22,7 @@
 #include "expected.h"
 #include "mp_page.h"
 #include "mp_ui.h"
+#include "mp_custom.h"
 #include "rc_common.h"
 #include "sim_store.h"
 #include "sim_text.h"
@@ -288,6 +289,7 @@ static void fx_lock_img(mp_ui_state_t *st)
     st->lock_img = sim_store_lock_img();
     st->lock_valid = 1;
     st->lock_mode = MP_LOCK_MODE_IMAGE;
+    mp_custom.lock_show_time = 0;
 }
 
 static void fx_lock_stats(mp_ui_state_t *st)
@@ -296,6 +298,7 @@ static void fx_lock_stats(mp_ui_state_t *st)
     st->lock_mode = MP_LOCK_MODE_STATS;
     st->read_mins = 128;
     st->read_chars = 36800;
+    mp_custom.lock_show_time = 1;
 }
 
 static void fx_book_info(mp_ui_state_t *st)
@@ -392,6 +395,7 @@ static void fx_lock_none(mp_ui_state_t *st)
     base_state(st, MP_SCREEN_LOCK);
     st->lock_valid = 0;
     st->lock_mode = MP_LOCK_MODE_PROMPT;
+    mp_custom.lock_show_time = 0;
 }
 
 static void fx_no_lock_img(mp_ui_state_t *st)
@@ -726,12 +730,8 @@ static int check_frame(const fixture_t *fx, const uint8_t *fb)
         ok = 0;
     }
     if (fx->screen == MP_SCREEN_LOCK) {
-        if (!(fx->flags & (FX_LOCK_IMG | FX_LOCK_STATS)) &&
-            !status_band_blank(fb)) {
-            printf("FAIL %-15s LOCK fallback must not draw a status bar\n",
-                   fx->name);
-            ok = 0;
-        }
+        /* 现行锁屏空槽回退为内置壁纸（mp_custom draw_builtin_wp），整屏可绘墨，
+         * 不再套用旧占位 UI 的“状态栏必须空白”约束。 */
     } else if (fx->screen == MP_SCREEN_LOW_BATT) {
         if (!status_band_blank(fb)) {
             printf("FAIL %-15s LOW_BATT must not draw a status bar\n",

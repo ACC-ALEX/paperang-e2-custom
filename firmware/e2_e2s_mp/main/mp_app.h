@@ -23,7 +23,7 @@
 #include "mp_page.h"
 #include "mp_ui.h"
 
-/* 时序（与 Miaopaper 一致）：1.0 s 长按；350 ms 双击窗口。 */
+/* 时序（与 Miaopaper 一致）：常规键 1.0 s 长按，▭ 音量为 0.7 s；350 ms 双击窗口（阅读页已取消双击翻页）。 */
 #define MP_LONG_MS 1000u
 #define MP_DCLICK_MS 350u
 
@@ -64,11 +64,15 @@ typedef struct {
     uint8_t lock_prompt;            /* 1 = 锁屏图按其他键后正显示解锁提示页 */
     uint32_t lock_prompt_until_ms;  /* 解锁提示页自动恢复锁屏图的到期时刻 */
     uint8_t debug_mode;             /* 0x40 进入：屏蔽时钟重绘与按键，0x41 清除 */
-    uint8_t bl_popup;               /* 1 = 叠加快捷背光调整浮窗 */
     uint8_t bl_edit_level;          /* 设置页/浮窗当前预览背光档位 0..3 */
     uint8_t bl_saved_level;         /* 进入背光页/浮窗前保存的原档位 */
     uint8_t charge_popup;           /* 1 = 叠加插入充电器提示浮窗 */
     uint32_t charge_popup_until_ms; /* 充电提示浮窗自动消失到期时刻 */
+    uint8_t about_page;             /* 关于页当前页 0..MP_ABOUT_PAGES-1 */
+    uint8_t vol_popup;              /* 1 = 叠加全局音量浮窗 */
+    uint8_t vol_edit;               /* 浮窗内预览音量 0..100 */
+    uint8_t vol_saved;              /* 打开浮窗前的音量（取消时还原） */
+    uint8_t clock_prompt;           /* 1 = 正在显示开启时钟模式的确认弹窗 */
 
     /* 列表光标 */
     uint16_t sel;                   /* SELECT */
@@ -112,6 +116,7 @@ typedef struct {
     uint32_t lock_enter_ms;         /* 进入锁屏时刻（用于锁屏 2 分钟关蓝牙与深睡计时） */
     uint32_t ble_active_ms;         /* 最近一次蓝牙开启或通信活跃时刻（用于 10 分钟空闲关蓝牙） */
     uint32_t ble_off_ms;            /* 最近一次关闭蓝牙时刻（用于锁屏关蓝牙后进深睡宽限） */
+    uint32_t ble_on_ms;             /* 本次开启蓝牙的时刻（按设置时长自动停栈计时） */
     uint32_t last_pkt_ms;           /* 最近一次 BLE 上传数据；60 s 无包 -> abort */
     uint32_t debug_until_ms;        /* DEBUG 自动退出时刻（0 = 不在 debug） */
 } mp_app_state_t;
@@ -150,11 +155,11 @@ void mp_app_boot(void);
 
 /* 按键归约。key/ev 取 input.h 的 key_id_t / key_ev_type_t；now_ms=rc_now_ms()。
  * 五键分工（左->右/上->下：左/右/胶囊菜单/○确认/×取消）：
- *   - PREV/NEXT (左◀/右▶)：翻页、选单移动、数值加减、快捷浮窗调档；
- *   - OK (○确认)：单击 350 ms 门（READ 双击=上一页）；长按=锁屏/解锁/提交确认；
- *   - FUNC (▭胶囊菜单)：READ 短按=书籍菜单，其它常规屏短按=整屏刷新，
- *                       长按仅在有背光硬件时弹出快捷背光调整浮窗；
- *   - MENU (×取消/返回)：短按=取消/返回上页（READ 退出回书库）；长按=回时钟/退 DEBUG。
+ *   - PREV/NEXT (左◀/右▶)：翻页/选单移动/数值加减；READ 翻页，音乐页后退 3 s / 快进 5 s；
+ *   - OK (○确认)：单击（350 ms 门，READ 不走该门）；长按=锁屏/解锁/提交确认；
+ *   - FUNC (▭胶囊菜单)：READ 短按退出阅读，其它常规屏短按=整屏刷新，
+ *                       长按 0.7 s=全局音量浮窗（阅读/锁屏/恢复确认/低电除外）；
+ *   - MENU (×取消/返回)：短按=取消/返回上页（READ 缩小字号）；长按=回时钟/退 DEBUG。
  * KEY_EV_REPEAT 一律忽略。 */
 void mp_app_key(uint8_t key, uint8_t ev, uint32_t now_ms);
 

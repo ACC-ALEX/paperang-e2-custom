@@ -1,6 +1,6 @@
 # 平台架构、组件能力与硬件边界核查
 
-本文记录 `miaopaper_e2_e2s`（现行工程 `firmware/e2_e2s_mp`，v1.2.2）的 ESP-IDF v6.1.1 平台配置、8 个内聚组件的能力边界、ESP32-S3 硬件引脚约束及主机模拟基线。关联架构与构建文档见 [DESIGN.md](../DESIGN.md)、[PORT_SPEC.md](../PORT_SPEC.md)、[E2S_READER_INVENTORY.md](../E2S_READER_INVENTORY.md) 与 [BUILD.md](../BUILD.md)。
+本文记录 `miaopaper_e2_e2s`（现行工程 `firmware/e2_e2s_mp`，v2.1.7）的 ESP-IDF v6.1.1 平台配置、8 个内聚组件的能力边界、ESP32-S3 硬件引脚约束及主机模拟基线。关联架构与构建文档见 [DESIGN.md](../DESIGN.md)、[PORT_SPEC.md](../PORT_SPEC.md)、[E2S_READER_INVENTORY.md](../E2S_READER_INVENTORY.md) 与 [BUILD.md](../BUILD.md)。
 
 说明：文中引用的原厂逆向与对比材料（如 `refs/Miaopaper`、`firmware/e2s_re`、`hello_paperang` 及 8 MiB 转储样本 `dump/e2s_flash_8mb_r5.bin`）仅存于原始分析工作区，不随本公开仓库分发。
 
@@ -8,7 +8,7 @@
 
 ## 1. 工程结构与组件收敛状态
 
-早期原型阶段曾将应用层拆分并与独立组件库分离（当时因缺乏 `main/` 源码与独立驱动导致编译链接缺失与部分功能受限）；现行 `miaopaper_e2_e2s` 工程已将全部源码与 8 个本地组件整合进 `firmware/e2_e2s_mp/`，基于 ESP-IDF v6.1.1 构建完整固件镜像（v1.2.2 输出 `build/miaopaper_e2_e2s.bin` 为 980,496 B，槽上限 `0x1F0000`）。
+早期原型阶段曾将应用层拆分并与独立组件库分离（当时因缺乏 `main/` 源码与独立驱动导致编译链接缺失与部分功能受限）；现行 `miaopaper_e2_e2s` 工程已将全部源码与 8 个本地组件整合进 `firmware/e2_e2s_mp/`，基于 ESP-IDF v6.1.1 构建完整固件镜像（v1.2.2 时期输出 `build/miaopaper_e2_e2s.bin` 为 980,496 B，槽上限 `0x1F0000`；当前版本 2.1.7）。
 
 ### 1.1 `main` 组件（11 个源码文件）
 
@@ -68,9 +68,9 @@
 
 ## 3. 历史调研发现与现行代码处置对照
 
-以下对照早先原型审计阶段（含 `main/CMakeLists.txt:5-7` 注解提及的 `P0-1` 等记录）识别出的平台风险，逐项明确其在现行 v1.2.2 固件中的最终归属与留存边界。
+以下对照早先原型审计阶段（含 `main/CMakeLists.txt:5-7` 注解提及的 `P0-1` 等记录）识别出的平台风险，逐项明确其在现行 v2.1.7 固件中的最终归属与留存边界。
 
-| 历史发现项 | 历史问题表现 | 现行 v1.2.2 处置状态与遗留边界 |
+| 历史发现项 | 历史问题表现 | 现行 v2.1.7 处置状态与遗留边界 |
 |---|---|---|
 | **原缺失入口与历史 `P0-1`** | 早期仅有零散原型头，缺少 `main/CMakeLists.txt` 与 `app_main` 入口；若直接链接组件报错 `undefined reference` | **已彻底解决**：`main/CMakeLists.txt` 显式列明全 11 份源文件，`app_main` 位于 `main/main.c`，编译缺失时于配置或链接期即显式失败。 |
 | **字体位图打包对齐 (`mp_font.c`)** | `mp_gfx_text()` 原误按 `(w+7)/8` 行对齐步进，导致 Adafruit-GFX 位连续字形横向错位成噪点 | **已修复并替换字库**：`mp_font.c:30-41` 新增 `blit_bits()` 逐位连续读取，且将原来源不明的 UI 字库替换为 SIL OFL 1.1 生成的 `font_ui16.h`、`font_num26.h`、`font_clock.h`；`gfx_adv()` 已按 `last - first` 约束读取且越界按空格推进。保留内置 HZK16 与 `font16.h` 内测资产边界（见第 8 节）。 |
@@ -169,7 +169,7 @@
 
 `firmware/e2_e2s_mp/sim/` 基于标准 GCC 与自建硬件模拟层（`sim_hal.c`、`sim_store.c`、`sim_text.c`）可完整运行现行 `main/` 与核心驱动代码，无需物理开发板即可执行闭环验证。运行 `cd firmware/e2_e2s_mp && sh sim/run.sh --check` 覆盖以下四级校验：
 
-1. **全界面渲染与文本像素校验**（30 帧）：生成主菜单、设置、目录、背光弹窗、充电弹窗、恢复确认及各类锁屏界面 PNG（输出至 `sim/out/`）与合图，并与基线像素严格比对。
+1. **全界面渲染与文本像素校验**（33 帧）：生成主菜单、设置、目录、背光弹窗、充电弹窗、恢复确认及各类锁屏界面 PNG（输出至 `sim/out/`）与合图，并与基线像素严格比对。
 2. **全代码字符串抽取检查**（`tools/check_copy.sh`）：提取 11 份应用源码内全部 390 处用户可见字面量，自动校验禁用词汇与字库缺字情况。
 3. **固件全链路回归**（`sim_fw_regress.c`，21 组用例 `T01a..T18`）：直接链接 `mp_app.c`、`mp_ui.c`、`mp_ble.c`、`mp_store.c`、`mp_toc.c`、`mp_page.c` 与 `mp_hints.c`，覆盖动态扩容书库上传写校验、目录索引、OTA 切槽逻辑、深睡与 2 秒早醒校验、GPIO5 防抖中断及三级时钟断电恢复策略。
 4. **EPD 底层时序回归**（`sim_epd_regress.c`，6 组用例 `E1..E6`）：在 SPI 总线桩层模拟 BOE 与 OED 双面板信号，验证 OED 5×56 B 波形注入、深睡指令序列与总线浮空保护。
