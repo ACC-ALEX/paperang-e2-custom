@@ -984,7 +984,7 @@ class MainActivity : ComponentActivity() {
                 ) { title, detail, progress ->
                     stage(title = title, detail = detail, progress = progress)
                 }
-                val doneMsg = "$label已保存：$safeName (${(raw.size + 1023) / 1024} KB)"
+                val doneMsg = "${label}已保存：$safeName (${(raw.size + 1023) / 1024} KB)"
                 main.post { stockProbeSummary.value = doneMsg }
                 UiState(title = "${label}上传成功", detail = doneMsg, tone = Tone.SUCCESS)
             }
