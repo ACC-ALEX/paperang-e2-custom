@@ -789,7 +789,7 @@ void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_c
 
     static const char *const k_titles[4] = { "应用", "小说", "音乐", "设置" };
     char subs[4][16] = {{0}};
-    snprintf(subs[0], sizeof(subs[0]), "8应用");
+    snprintf(subs[0], sizeof(subs[0]), "9应用");
     snprintf(subs[1], sizeof(subs[1]), "%u本书", (unsigned)book_count);
     if (mp_custom.music_playing) {
         snprintf(subs[2], sizeof(subs[2]), "播放中");
@@ -1100,7 +1100,7 @@ void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
     }
     draw_bottom_hint_str(fb, (total > 0)
                                  ? "[◀▶]选歌 [○]播 [长×]删 [▭]主页"
-                                 : "[▭]回主桌面");
+                                 : "[×]回主桌面");
 }
 
 void mp_custom_render_music_play(uint8_t *fb, const mp_ui_state_t *st)
@@ -1248,7 +1248,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         int tw = mp_gfx_width(&Inter_Num_26, tstr);
         mp_gfx_text(fb, &Inter_Num_26, cx + (cw - tw) / 2, cy + 54, tstr);
         dotted_hline(fb, cx + 8, cx + cw - 9, cy + 63);
-        mp_utf8_draw_px(fb, cx + 12, cy + 68, is_preview ? "壁纸透出悬浮样式" : "◀换表盘  ▭时钟/壁纸", 10, 118, 1);
+        mp_utf8_draw_px(fb, cx + 12, cy + 68, is_preview ? "壁纸透出悬浮样式" : "◀换表盘  ▭锁屏", 10, 118, 1);
     } else if (style == 2u) {
         /* 样式 3：复古电子表 (Casio 7-Seg) */
         rrect_frame(fb, 4, 3, 242, 116, 1);
@@ -1278,7 +1278,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         mp_utf8_draw_px(fb, 154, 47, md, 10, 82, 1);
         mp_utf8_draw_px(fb, 156, 70, "E-INK LCD", 10, 78, 1);
         if (!is_preview) {
-            mp_utf8_draw_px(fb, 15, 101, "[◀]MODE  [▭]CLOCK  [HOLD▶]UNLOCK", 10, 224, 1);
+            mp_utf8_draw_px(fb, 15, 101, "[◀]MODE  [▭]LOCK  [HOLD▶]UNLOCK", 10, 224, 1);
         }
     } else if (style == 3u) {
         /* 样式 4：国风书斋历 */
@@ -1311,7 +1311,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
         gfx_hline(fb, rx, 234, 71, 1);
         mp_utf8_draw_px(fb, rx + 2, 76, "书山有路 · 开卷有益", 12, 130, 1);
         if (!is_preview) {
-            mp_utf8_draw_px(fb, rx + 2, 95, "◀换样式 ▭时钟 长按▶解锁", 10, 132, 1);
+            mp_utf8_draw_px(fb, rx + 2, 95, "◀换样式 ▭锁屏 长按▶解锁", 10, 132, 1);
         }
     } else {
         /* 样式 5：极客仪表盘 */
@@ -1350,7 +1350,7 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
 
         if (!is_preview) {
             gfx_hline(fb, 0, MP_FB_W - 1, 102, 1);
-            mp_utf8_draw_px(fb, 10, 106, "[◀]STYLE  [▭]CLOCK  [HOLD▶]UNLOCK", 10, 232, 1);
+            mp_utf8_draw_px(fb, 10, 106, "[◀]STYLE  [▭]LOCK  [HOLD▶]UNLOCK", 10, 232, 1);
         }
     }
 }
