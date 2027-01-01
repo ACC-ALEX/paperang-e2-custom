@@ -104,6 +104,25 @@ static const uint8_t k_app_screens[APPS_COUNT] = {
     MP_SCREEN_APP_CALC, MP_SCREEN_APP_COUNTDAY, MP_SCREEN_APP_MEMO
 };
 
+/* 图标按应用身份映射，不依赖网格索引，避免增删/挪动应用时图标错位。 */
+typedef enum {
+    APP_ICON_CALENDAR = 0,
+    APP_ICON_CLOCK,
+    APP_ICON_COUNTDOWN,
+    APP_ICON_STOPWATCH,
+    APP_ICON_FILES,
+    APP_ICON_VOCAB,
+    APP_ICON_CALC,
+    APP_ICON_COUNTDAY,
+    APP_ICON_MEMO,
+} app_icon_id_t;
+
+static const uint8_t k_app_icons[APPS_COUNT] = {
+    APP_ICON_CALENDAR, APP_ICON_CLOCK, APP_ICON_COUNTDOWN,
+    APP_ICON_STOPWATCH, APP_ICON_FILES, APP_ICON_VOCAB,
+    APP_ICON_CALC, APP_ICON_COUNTDAY, APP_ICON_MEMO
+};
+
 static const char *const k_btn[4][5] = {
     {"7", "8", "9", "÷", "C"},
     {"4", "5", "6", "×", "退"},
@@ -313,8 +332,8 @@ static void apps_status(uint8_t *fb, const mp_ui_state_t *st, const char *title)
 /* 16x16 应用图标（简约单线）。fg=0 时在反色背景上以白色擦除绘制。 */
 static void app_icon(uint8_t *fb, uint8_t id, int x, int y, int fg)
 {
-    switch (id) {
-    case 0: /* 日历 */
+    switch ((app_icon_id_t)id) {
+    case APP_ICON_CALENDAR: /* 日历 */
         apps_rrect_frame(fb, x, y, 16, 15, fg);
         gfx_hline(fb, x + 1, x + 14, y + 4, fg);
         gfx_px(fb, x + 4, y + 2, fg);
@@ -326,23 +345,41 @@ static void app_icon(uint8_t *fb, uint8_t id, int x, int y, int fg)
             gfx_px(fb, x + 3 + i * 4, y + 11, fg);
         }
         break;
-    case 1: /* 时钟 */
+    case APP_ICON_CLOCK: /* 时钟 */
         apps_rrect_frame(fb, x + 1, y + 1, 14, 14, fg);
         gfx_vline(fb, x + 8, y + 4, y + 8, fg);
         gfx_hline(fb, x + 8, x + 11, y + 8, fg);
         break;
-    case 2: /* 文件管理 */
+    case APP_ICON_COUNTDOWN: /* 倒计时（沙漏） */
+        gfx_hline(fb, x + 4, x + 11, y + 1, fg);
+        gfx_hline(fb, x + 4, x + 11, y + 14, fg);
+        for (int r = 0; r < 5; r++) {
+            gfx_px(fb, x + 4 + r, y + 2 + r, fg);
+            gfx_px(fb, x + 11 - r, y + 2 + r, fg);
+            gfx_px(fb, x + 4 + r, y + 12 - r, fg);
+            gfx_px(fb, x + 11 - r, y + 12 - r, fg);
+        }
+        gfx_hline(fb, x + 7, x + 8, y + 7, fg);
+        break;
+    case APP_ICON_STOPWATCH: /* 秒表 */
+        apps_rrect_frame(fb, x + 3, y + 3, 10, 11, fg);
+        gfx_hline(fb, x + 6, x + 9, y + 1, fg);
+        gfx_vline(fb, x + 7, y + 1, y + 3, fg);
+        gfx_hline(fb, x + 8, x + 8, y + 5, fg);
+        gfx_vline(fb, x + 8, y + 5, y + 8, fg);
+        break;
+    case APP_ICON_FILES: /* 文件管理 */
         gfx_hline(fb, x + 1, x + 6, y + 2, fg);
         gfx_vline(fb, x + 1, y + 2, y + 4, fg);
         gfx_vline(fb, x + 6, y + 2, y + 4, fg);
         apps_rrect_frame(fb, x + 1, y + 4, 14, 10, fg);
         gfx_hline(fb, x + 4, x + 11, y + 8, fg);
         break;
-    case 3: /* 单词 */
+    case APP_ICON_VOCAB: /* 单词 */
         apps_rrect_frame(fb, x + 1, y + 1, 14, 14, fg);
         mp_utf8_draw_px(fb, x + 3, y + 4, "Aa", 10, 11, fg);
         break;
-    case 4: /* 计算器 */
+    case APP_ICON_CALC: /* 计算器 */
         apps_rrect_frame(fb, x + 1, y + 1, 14, 14, fg);
         gfx_hline(fb, x + 2, x + 13, y + 5, fg);
         for (int i = 0; i < 3; i++) {
@@ -350,19 +387,12 @@ static void app_icon(uint8_t *fb, uint8_t id, int x, int y, int fg)
             gfx_hline(fb, x + 8, x + 10, y + 8 + i * 2, fg);
         }
         break;
-    case 5: /* 秒表 */
-        apps_rrect_frame(fb, x + 3, y + 3, 10, 11, fg);
-        gfx_hline(fb, x + 6, x + 9, y + 1, fg);
-        gfx_vline(fb, x + 7, y + 1, y + 3, fg);
-        gfx_hline(fb, x + 8, x + 8, y + 5, fg);
-        gfx_vline(fb, x + 8, y + 5, y + 8, fg);
-        break;
-    case 6: /* 倒数日 */
+    case APP_ICON_COUNTDAY: /* 倒数日 */
         apps_rrect_frame(fb, x + 1, y + 2, 14, 13, fg);
         gfx_hline(fb, x + 2, x + 13, y + 6, fg);
         mp_utf8_draw_px(fb, x + 5, y + 5, "5", 10, 8, fg);
         break;
-    case 7: /* 备忘录 */
+    case APP_ICON_MEMO: /* 备忘录 */
     default:
         apps_rrect_frame(fb, x + 2, y + 1, 12, 14, fg);
         for (int i = 0; i < 4; i++) {
@@ -438,7 +468,7 @@ static void grid_render(uint8_t *fb, const mp_ui_state_t *st)
             apps_rrect_frame(fb, x, y, 76, 34, 1);
         }
         int fg = sel ? 0 : 1;
-        app_icon(fb, id, x + 5, y + 9, fg);
+        app_icon(fb, k_app_icons[id], x + 5, y + 9, fg);
         mp_utf8_draw_px(fb, x + 25, y + 12, k_app_names[id], 10, 48, fg);
     }
     apps_hint(fb, "[◀▶]选应用  [○]进入  [×]退出");
@@ -648,7 +678,7 @@ static void clock_render(uint8_t *fb, const mp_ui_state_t *st)
         sx = 0;
     }
     mp_utf8_draw_px(fb, sx, 62, ss, 12, sw, 1);
-    apps_hint(fb, "[×]退出");
+    apps_hint(fb, "[○]同步时间  [×]退出");
 }
 
 static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
@@ -662,6 +692,10 @@ static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
     }
     if (key == KEY_MENU) {
         apps_exit_to_grid(MP_SCREEN_APP_CLOCK);
+        return true;
+    }
+    if (key == KEY_OK) {
+        mp_apps_request_time_sync();
         return true;
     }
     return false;

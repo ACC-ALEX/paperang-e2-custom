@@ -692,6 +692,8 @@ static void view_common(mp_ui_state_t *v)
     v->time_valid = 1;
     v->bt_on = mp_ble_running() ? 1 : 0;
     v->clock_prompt = mp_app_state.clock_prompt;
+    v->bt_prompt = mp_app_state.bt_prompt;
+    v->bt_prompt_kind = mp_app_state.bt_prompt_kind;
     {
         uint32_t wux = 0, wms = 0;
         if (wall_time_get(&wux, &wms)) {
@@ -1681,6 +1683,9 @@ static void go_screen(uint8_t screen, uint8_t force_full)
     mp_app_state.charge_popup = 0;
     mp_app_state.charge_popup_until_ms = 0;
     mp_app_state.screen = screen;
+    if (screen != MP_SCREEN_APP_CLOCK) {
+        mp_app_state.bt_prompt = 0;
+    }
     apply_screen_gc(screen);
     mp_apps_enter(screen);
     if (screen == MP_SCREEN_ABOUT && prev_screen != MP_SCREEN_ABOUT) {
@@ -1703,6 +1708,31 @@ void mp_apps_commit(void)
 void mp_apps_nav(uint8_t screen)
 {
     go_screen(screen, 0);
+}
+
+void mp_apps_request_time_sync(void)
+{
+    if (!mp_ble_running()) {
+        mp_app_state.bt_prompt = 1;
+        mp_app_state.bt_prompt_kind = 0;   /* 请开启蓝牙 */
+        page_commit();
+        return;
+    }
+    if (!mp_ble_connected()) {
+        mp_app_state.bt_prompt = 1;
+        mp_app_state.bt_prompt_kind = 1;   /* 请连接手机APP */
+        page_commit();
+        return;
+    }
+    const uint8_t op = MP_OP_TIME_REQUEST;
+    if (mp_ble_notify(&op, 1) != 0) {
+        ESP_LOGW(TAG, "time sync request notify failed");
+        mp_app_state.bt_prompt = 1;
+        mp_app_state.bt_prompt_kind = 1;
+        page_commit();
+        return;
+    }
+    ESP_LOGI(TAG, "time sync requested from phone");
 }
 
 static void close_book(void)
@@ -3826,6 +3856,19 @@ void mp_app_key(uint8_t key, uint8_t ev, uint32_t now_ms_in)
     }
     if (s_up_kind == UP_OTA) {
         /* 蓝牙固件更新期间屏蔽物理按键，避免误锁屏或中断刷写流程（设备端不切屏）。 */
+        return;
+    }
+
+    if (mp_app_state.bt_prompt) {
+        /* 时钟 App 对时提示弹窗：○ 确认 / × 取消，均只关闭弹窗。 */
+        mp_app_state.pending_ok = 0;
+        if (ev == KEY_EV_DOWN) {
+            return;
+        }
+        if ((key == MP_KEY_OK || key == MP_KEY_CANCEL) && ev == KEY_EV_CLICK) {
+            mp_app_state.bt_prompt = 0;
+            page_commit();
+        }
         return;
     }
 

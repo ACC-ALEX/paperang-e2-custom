@@ -60,6 +60,10 @@ void mp_apps_nav(uint8_t screen)
     (void)screen;
 }
 
+void mp_apps_request_time_sync(void)
+{
+}
+
 bool mp_audio_beep(bool loop)
 {
     (void)loop;

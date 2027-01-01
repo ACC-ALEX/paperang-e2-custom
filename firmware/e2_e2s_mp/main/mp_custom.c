@@ -789,7 +789,7 @@ void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_c
 
     static const char *const k_titles[4] = { "应用", "小说", "音乐", "设置" };
     char subs[4][16] = {{0}};
-    snprintf(subs[0], sizeof(subs[0]), "8应用");
+    snprintf(subs[0], sizeof(subs[0]), "9应用");
     snprintf(subs[1], sizeof(subs[1]), "%u本书", (unsigned)book_count);
     if (mp_custom.music_playing) {
         snprintf(subs[2], sizeof(subs[2]), "播放中");

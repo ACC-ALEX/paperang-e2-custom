@@ -35,3 +35,5 @@ bool mp_apps_take_flash(void);
 /* 由 mp_app.c 提供。 */
 void mp_apps_commit(void);
 void mp_apps_nav(uint8_t screen);
+/* 时钟 App 的“按 ○ 同步时间”：检查蓝牙状态、发对时请求或弹窗。 */
+void mp_apps_request_time_sync(void);

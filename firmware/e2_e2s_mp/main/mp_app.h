@@ -73,6 +73,8 @@ typedef struct {
     uint8_t vol_edit;               /* 浮窗内预览音量 0..100 */
     uint8_t vol_saved;              /* 打开浮窗前的音量（取消时还原） */
     uint8_t clock_prompt;           /* 1 = 正在显示开启时钟模式的确认弹窗 */
+    uint8_t bt_prompt;              /* 1 = 时钟 App 对时提示弹窗 */
+    uint8_t bt_prompt_kind;         /* 0 = 请开启蓝牙，1 = 请连接手机APP */
 
     /* 列表光标 */
     uint16_t sel;                   /* SELECT */

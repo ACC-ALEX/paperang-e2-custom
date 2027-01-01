@@ -1736,6 +1736,21 @@ void mp_ui_clock_prompt(uint8_t *fb)
     mp_utf8_draw_center_px(fb, 76, "[○]继续  [×]取消", 10, 1);
 }
 
+void mp_ui_bt_prompt(uint8_t *fb, uint8_t kind)
+{
+    if (!fb) {
+        return;
+    }
+    ui_rrect_fill(fb, 26, 20, 198, 82, 0);
+    ui_rrect_frame(fb, 28, 22, 194, 78, 1);
+    ui_rrect_frame(fb, 29, 23, 192, 76, 1);
+
+    const char *msg = (kind == 0u) ? "请开启蓝牙" : "未连接手机APP";
+    mp_utf8_draw_center_px(fb, 34, msg, 12, 1);
+    ui_dotted_hline(fb, 38, 211, 62);
+    mp_utf8_draw_center_px(fb, 76, "[○]确认  [×]取消", 10, 1);
+}
+
 static void charge_batt_v_icon(uint8_t *fb, int x, int y, uint8_t pct,
                                uint8_t valid)
 {
@@ -2123,6 +2138,9 @@ void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
 
     if (mp_apps_is_app_screen(st->screen)) {
         mp_apps_render(fb, st);
+        if (st->bt_prompt) {
+            mp_ui_bt_prompt(fb, st->bt_prompt_kind);
+        }
         if (st->vol_popup) {
             mp_ui_volume_popup(fb, st);
         }

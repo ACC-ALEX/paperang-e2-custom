@@ -200,6 +200,8 @@ class MainActivity : ComponentActivity() {
     private val working = AtomicBoolean()
     private val exportingLog = AtomicBoolean()
     private var worker: Thread? = null
+    @Volatile private var syncListenerThread: Thread? = null
+    private val syncListenerStop = AtomicBoolean(true)
     private var pendingAction: (() -> Unit)? = null
     private var scanner: BluetoothLeScanner? = null
     private var scanTimeout: Runnable? = null
@@ -347,8 +349,10 @@ class MainActivity : ComponentActivity() {
                                 "APP",
                                 "选中设备 name=${entry.name} model=${entry.model} rssi=${entry.rssi} addr=${AppLog.maskAddress(entry.device.address)}",
                             )
+                            startSyncListener()
                         },
                         onChangeDevice = {
+                            stopSyncListener()
                             target.value = null
                             startScan()
                         },
@@ -369,6 +373,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSendLockImage = { startSendLockImage() },
+                        onSyncTime = { startSyncTime() },
                         onSelectLockSlot = { lockSlot.value = it },
                         onPickMemo = { launchDocumentPicker(pickMemo, arrayOf("text/*", "*/*")) },
                         onPickCountday = { launchDocumentPicker(pickCountday, arrayOf("text/*", "*/*")) },
@@ -645,6 +650,24 @@ class MainActivity : ComponentActivity() {
             A5Protocol.Outcome.FLASHED_BOOT_UNVERIFIED ->
                 UiState(title = "未确认启动", detail = result.detail, tone = Tone.WARNING)
             else -> UiState(title = "刷入失败", detail = result.detail, tone = Tone.ERROR)
+        }
+    }
+
+    /* ---------------- 时间同步 ---------------- */
+
+    private fun startSyncTime() = withPermissions {
+        stopScan()
+        val dev = target.value
+        if (dev == null || dev.model != DeviceModel.READER) {
+            state.value = UiState(title = "请先选择阅读器", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        launch("E2-TIME") {
+            ReaderTransfer.syncTimeNow(applicationContext, dev.device) { title, detail, progress ->
+                stage(title = title, detail = detail, progress = progress)
+            }
+            UiState(title = "时间已同步", detail = "已写入设备时钟", tone = Tone.SUCCESS)
         }
     }
 
@@ -1039,10 +1062,70 @@ class MainActivity : ComponentActivity() {
         return uri.lastPathSegment ?: fallback
     }
 
+    /** 选中阅读器后保持一个前台监听连接，接收设备时钟 App 发出的 0xDE 对时请求。 */
+    private fun startSyncListener() {
+        if (isDestroyed || isFinishing) return
+        val dev = target.value?.takeIf { it.model == DeviceModel.READER } ?: return
+        if (working.get() || scanning.value) return
+        val existing = syncListenerThread
+        if (existing != null && existing.isAlive) {
+            if (!syncListenerStop.get()) return
+            main.postDelayed({ startSyncListener() }, 200L)
+            return
+        }
+        syncListenerStop.set(false)
+        val thread = Thread({
+            try {
+                ReaderTransfer.listenTimeRequests(
+                    applicationContext,
+                    dev.device,
+                    syncListenerStop,
+                ) {
+                    AppLog.i("TIME", "设备请求对时已响应")
+                    main.post {
+                        if (!isDestroyed && !state.value.busy) {
+                            state.value = UiState(
+                                title = "时间已同步",
+                                detail = "已发送手机时间",
+                                tone = Tone.SUCCESS,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (syncListenerThread === Thread.currentThread()) {
+                    syncListenerThread = null
+                }
+            }
+        }, "E2-TIME-LISTEN")
+        syncListenerThread = thread
+        thread.start()
+    }
+
+    private fun stopSyncListener() {
+        syncListenerStop.set(true)
+        syncListenerThread?.interrupt()
+    }
+
+    private fun detachSyncListener(): Thread? {
+        syncListenerStop.set(true)
+        val t = syncListenerThread
+        t?.interrupt()
+        return t
+    }
+
     private fun launch(name: String, job: () -> UiState) {
         lastLoggedStageTitle = null
         AppLog.i("APP", "任务启动: $name")
+        val oldListener = detachSyncListener()
         val thread = Thread({
+            oldListener?.let { t ->
+                try {
+                    t.join(2500L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
             val result = try {
                 job()
             } catch (e: IOException) {
@@ -1059,6 +1142,7 @@ class MainActivity : ComponentActivity() {
                 worker = null
                 setBusy(false)
                 state.value = result
+                startSyncListener()
             }
         }, name)
         worker = thread
@@ -1320,6 +1404,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopScan()
+        stopSyncListener()
         if (isFinishing) worker?.interrupt()
         super.onDestroy()
     }
@@ -1481,6 +1566,7 @@ private fun ToolboxScreen(
     onPickLockImage: () -> Unit,
     onEditLockImage: () -> Unit,
     onSendLockImage: () -> Unit,
+    onSyncTime: () -> Unit,
     onSelectLockSlot: (Int) -> Unit,
     onPickMemo: () -> Unit,
     onPickCountday: () -> Unit,
@@ -1559,6 +1645,11 @@ private fun ToolboxScreen(
                         onStopScan = onStopScan,
                         onSelect = onSelectDevice,
                         onChangeDevice = onChangeDevice,
+                    )
+                    TimeSyncCard(
+                        readerReady = readerTarget != null,
+                        busy = state.busy,
+                        onSync = onSyncTime,
                     )
                     BookTransferCard(
                         book = book,
@@ -2349,6 +2440,44 @@ private fun FirmwareSectionCard(
                 }
             }
         }
+    }
+}
+
+/* ---------------- Tab 2：时间同步卡片 ---------------- */
+
+@Composable
+private fun TimeSyncCard(
+    readerReady: Boolean,
+    busy: Boolean,
+    onSync: () -> Unit,
+) {
+    ToolboxCard(
+        leading = {
+            CardIconBadge(active = readerReady) { fg ->
+                Text("时", color = fg, style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        title = "时间同步",
+        action = {
+            CardActionButton(
+                label = "同步时间",
+                enabled = readerReady && !busy,
+                primary = true,
+                onClick = onSync,
+            )
+        },
+    ) {
+        Text(
+            text = "把手机当前时间写入设备时钟。设备时钟 App 内按 ○ 也可向手机请求对时；需保持本 APP 连接阅读器。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PrimaryFullButton(
+            label = "同步时间",
+            enabled = readerReady && !busy,
+            compact = true,
+            onClick = onSync,
+        )
     }
 }
 

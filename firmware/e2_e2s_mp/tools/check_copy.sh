@@ -27,7 +27,7 @@ if not files:
 
 FORBIDDEN = ["请", "是否", "确认要", "操作成功", "操作失败", "正在",
              "温馨提示", "注意", "快刷", "全刷"]
-FORBIDDEN_ALLOW = {"请充电"}
+FORBIDDEN_ALLOW = {"请充电", "请开启蓝牙"}
 KEYNAMES = re.compile(r"\b(MENU|OK|FUNC|PREV|NEXT|Settings|Back|Locked|Loading|Error)\b")
 SD_WORDS = ["插卡", "SD卡", "SD 卡", "内存卡"]
 

@@ -25,14 +25,16 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /**
  * 阅读器固件 BLE 内容传输客户端（电子书 0x10..0x12 / 锁屏图 0x30..0x32 / 对时 0xDD）。
  *
- * <p>严格对齐 firmware/e2_e2s_mp 的 Miaopaper 兼容 GATT 服务（0x221F/0x331F 与 0x1F10/0x1F1F），
- * 仅在需要操作时短连接并在完成后释放链路，避免长期占用蓝牙。
+ * <p>严格对齐 firmware/e2_e2s_mp 的 Miaopaper 兼容 GATT 服务（0x221F/0x331F 与 0x1F10/0x1F1F）。
+ * 常规传输只在需要操作时短连接；另有一个前台对时监听线程，在选中阅读器且无其它任务时
+ * 监听设备发来的 0xDE 请求并立即写回手机时间。
  */
 @SuppressLint("MissingPermission")
 final class ReaderTransfer {
@@ -71,6 +73,7 @@ final class ReaderTransfer {
     public static final int DIR_MEMO        = 3;
     public static final int DIR_COUNTDAY    = 4;
     private static final int OP_SET_TIME = 0xDD;
+    private static final int OP_TIME_REQUEST = 0xDE;   // 设备 -> 手机：请求对时
 
     private static final int ST_OK = 0x00;
     private static final int ST_SLOTS_FULL = 0x01;
@@ -631,34 +634,96 @@ final class ReaderTransfer {
         }
     }
 
+    /** 手动将手机当前时间写入设备（0xDD，无应答）。 */
+    static void syncTimeNow(Context context, BluetoothDevice device,
+                            Listener listener) throws IOException {
+        AppLog.i(TAG, "手动同步时间 addr=" + AppLog.maskAddress(device.getAddress()));
+        listener.onStage("连接阅读器…", "", null);
+        Session s = openSession(context, device);
+        try {
+            if (s.rxtxChr == null) {
+                throw new IOException("设备未提供时间同步通道");
+            }
+            listener.onStage("写入手机时间…", "", null);
+            writePhoneTime(s);
+        } finally {
+            s.close();
+        }
+        AppLog.i(TAG, "手动同步时间完成");
+        listener.onStage("时间已同步", "", 1f);
+    }
+
+    /**
+     * 前台监听设备发来的 0xDE 对时请求；收到后立即把手机时间写回设备。
+     * 由 MainActivity 在选中阅读器且没有其它 BLE 任务时启动，任务开始前会被停止。
+     */
+    static void listenTimeRequests(Context context, BluetoothDevice device,
+                                   AtomicBoolean stop, Runnable onSynced) {
+        AppLog.i(TAG, "启动时间同步监听 addr=" + AppLog.maskAddress(device.getAddress()));
+        while (!stop.get()) {
+            Session s = null;
+            try {
+                s = openSession(context, device);
+                AppLog.i(TAG, "时间同步监听已连接");
+                while (!stop.get()) {
+                    byte[] p = s.awaitNotify(OP_TIME_REQUEST, 250);
+                    if (p != null) {
+                        writePhoneTime(s);
+                        AppLog.i(TAG, "已响应设备对时请求");
+                        if (onSynced != null) onSynced.run();
+                    }
+                }
+            } catch (InterruptedIOException e) {
+                if (stop.get() || Thread.currentThread().isInterrupted()) break;
+            } catch (IOException e) {
+                if (!stop.get()) {
+                    AppLog.w(TAG, "时间同步监听断开: " + e.getMessage());
+                    try {
+                        Thread.sleep(800L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            } finally {
+                if (s != null) s.close();
+            }
+        }
+        AppLog.i(TAG, "时间同步监听结束");
+    }
+
     /** 连接时顺手向 0x1F1F 写入本地时间 0xDD，无应答且失败不影响传输。 */
     private static void syncTimeBestEffort(Session s) {
-        if (s.rxtxChr == null) return;
         try {
-            long nowMs = System.currentTimeMillis();
-            int offsetSec = TimeZone.getDefault().getOffset(nowMs) / 1000;
-            long localUnix = (nowMs / 1000L) + offsetSec;
-            Calendar cal = Calendar.getInstance();
-            int year = cal.get(Calendar.YEAR);
-            int month = cal.get(Calendar.MONTH) + 1;
-            int day = cal.get(Calendar.DAY_OF_MONTH);
-            int dow = cal.get(Calendar.DAY_OF_WEEK); // 1=Sun, 2=Mon .. 7=Sat
-            int week = (dow == Calendar.SUNDAY) ? 7 : (dow - 1);
-
-            byte[] pkt = new byte[10];
-            pkt[0] = (byte) OP_SET_TIME;
-            pkt[1] = (byte) ((localUnix >>> 24) & 0xFF);
-            pkt[2] = (byte) ((localUnix >>> 16) & 0xFF);
-            pkt[3] = (byte) ((localUnix >>> 8) & 0xFF);
-            pkt[4] = (byte) (localUnix & 0xFF);
-            pkt[5] = (byte) ((year >>> 8) & 0xFF);
-            pkt[6] = (byte) (year & 0xFF);
-            pkt[7] = (byte) month;
-            pkt[8] = (byte) day;
-            pkt[9] = (byte) week;
-            s.writeRxTx(pkt);
+            writePhoneTime(s);
         } catch (IOException ignored) {
         }
+    }
+
+    private static void writePhoneTime(Session s) throws IOException {
+        if (s.rxtxChr == null) return;
+        long nowMs = System.currentTimeMillis();
+        int offsetSec = TimeZone.getDefault().getOffset(nowMs) / 1000;
+        long localUnix = (nowMs / 1000L) + offsetSec;
+        Calendar cal = Calendar.getInstance();
+        int year = cal.get(Calendar.YEAR);
+        int month = cal.get(Calendar.MONTH) + 1;
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        int dow = cal.get(Calendar.DAY_OF_WEEK); // 1=Sun, 2=Mon .. 7=Sat
+        int week = (dow == Calendar.SUNDAY) ? 7 : (dow - 1);
+
+        byte[] pkt = new byte[10];
+        pkt[0] = (byte) OP_SET_TIME;
+        pkt[1] = (byte) ((localUnix >>> 24) & 0xFF);
+        pkt[2] = (byte) ((localUnix >>> 16) & 0xFF);
+        pkt[3] = (byte) ((localUnix >>> 8) & 0xFF);
+        pkt[4] = (byte) (localUnix & 0xFF);
+        pkt[5] = (byte) ((year >>> 8) & 0xFF);
+        pkt[6] = (byte) (year & 0xFF);
+        pkt[7] = (byte) month;
+        pkt[8] = (byte) day;
+        pkt[9] = (byte) week;
+        s.writeRxTx(pkt);
     }
 
     private static void compactCatalogBestEffort(Session s) {

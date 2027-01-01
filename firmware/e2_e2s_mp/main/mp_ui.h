@@ -321,6 +321,8 @@ typedef struct {
     /* --- apps / clock --- */
     uint8_t sec;                /* 0..59，时钟 App / 锁屏秒显示 */
     uint8_t clock_prompt;       /* 1 = 叠加时钟模式确认弹窗 */
+    uint8_t bt_prompt;          /* 1 = 叠加时钟 App 对时提示弹窗 */
+    uint8_t bt_prompt_kind;     /* 0 = 请开启蓝牙，1 = 请连接手机APP */
 } mp_ui_state_t;
 
 /* 列表滚动（冻结规则）：装得下就不滚；装不下时让选中项尽量贴底。 */
@@ -367,6 +369,7 @@ void mp_ui_backlight(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_backlight_popup(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_volume_popup(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_clock_prompt(uint8_t *fb);
+void mp_ui_bt_prompt(uint8_t *fb, uint8_t kind);
 void mp_ui_charge_popup(uint8_t *fb, const mp_ui_state_t *st);
 void mp_ui_low_batt(uint8_t *fb);
 void mp_ui_read_stats(uint8_t *fb, const mp_ui_state_t *st);

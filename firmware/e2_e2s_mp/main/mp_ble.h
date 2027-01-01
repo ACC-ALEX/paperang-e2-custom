@@ -105,6 +105,10 @@
 /* 0x1F1F 上的对时命令；后面 9 字节见 PORT_SPEC §7.5。 */
 #define MP_OP_SET_TIME 0xDD
 
+/* 设备 -> 手机的通知：请求手机端把当前时间写回 0x1F1F（对时 0xDD）。
+ * 仅在用户于时钟 App 按 ○ 时由设备发出，不和现有 0x10..0x54 冲突。 */
+#define MP_OP_TIME_REQUEST 0xDE
+
 /* 锁屏（MP_SCREEN_LOCK）时的应用层白名单（PORT_SPEC §7.4）：
  *   放行 0x14/0x15/0x19/0x33/0x34/0x35；
  *   0x21 只 flush 进度并回 [0x21]，不切屏、不刷新；
