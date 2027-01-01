@@ -186,7 +186,8 @@ typedef enum {
     MP_SCREEN_CLOCK_SETTING, /* 设置 -> 时间样式（5款表盘） */
     MP_SCREEN_APPS_GRID,     /* 应用：3x2 应用网格 */
     MP_SCREEN_APP_CALENDAR,  /* 应用：日历 */
-    MP_SCREEN_APP_CLOCK,     /* 应用：时钟（系统时间 + 倒计时） */
+    MP_SCREEN_APP_CLOCK,     /* 应用：时钟（系统时间） */
+    MP_SCREEN_APP_COUNTDOWN, /* 应用：倒计时 */
     MP_SCREEN_APP_FILES,     /* 应用：文件管理 */
     MP_SCREEN_APP_CALC,      /* 应用：计算器 */
     MP_SCREEN_APP_STOPWATCH, /* 应用：秒表 */

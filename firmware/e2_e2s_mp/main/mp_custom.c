@@ -1100,7 +1100,7 @@ void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
     }
     draw_bottom_hint_str(fb, (total > 0)
                                  ? "[◀▶]选歌 [○]播 [长×]删 [▭]主页"
-                                 : "[▭]回主桌面");
+                                 : "[×]回主桌面");
 }
 
 void mp_custom_render_music_play(uint8_t *fb, const mp_ui_state_t *st)

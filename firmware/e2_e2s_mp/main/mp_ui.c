@@ -676,20 +676,21 @@ void mp_ui_settings(uint8_t *fb, const mp_ui_state_t *st)
             ui_rrect_fill(fb, MP_SEL_BAR_X, top, bar_w, MP_SEL_BAR_H, 1);
         }
         if (r->label) {
-            ui_text_color(fb, 12, top + 2, r->label, 148, fg);
+            /* 设置主页列表文字统一 14px（“关于”子页不经过此处）。 */
+            mp_utf8_draw_px(fb, 12, top + 3, r->label, 14, 148, fg);
         }
 
         if (r->kind == MP_ROW_TOGGLE) {
             switch_icon(fb, val_right - 26, top + 4, r->on, fg);
         } else if (r->kind == MP_ROW_VALUE && r->value) {
-            int w = ui_text_width(r->value);
+            int w = mp_utf8_width_px(r->value, 14);
             int x = val_right - w;
-            ui_text_color(fb, ui_max(x, 12), top + 2, r->value, w, fg);
+            mp_utf8_draw_px(fb, ui_max(x, 12), top + 3, r->value, 14, w, fg);
         } else if (r->kind == MP_ROW_STORAGE) {
-            int vw = r->value ? ui_text_width(r->value) : 0;
+            int vw = r->value ? mp_utf8_width_px(r->value, 14) : 0;
             int vx = val_right - vw;
             if (r->value) {
-                ui_text_color(fb, ui_max(vx, 12), top + 2, r->value, vw, 1);
+                mp_utf8_draw_px(fb, ui_max(vx, 12), top + 3, r->value, 14, vw, 1);
             }
             /* 单行内联容量条：严格垂直居中，不碰字符也不撞下一行。 */
             if (r->value && strchr(r->value, '/')) {

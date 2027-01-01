@@ -422,9 +422,15 @@ void display_set_gc(uint8_t partials, uint16_t idle_ms)
     if (!s_lock)
         return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool changed = (s_stats.gc_partials != partials);
     s_stats.gc_partials = partials;
     s_stats.gc_idle_ms = idle_ms;
-    if (partials == 0) {
+    if (changed) {
+        /* 切换刷新策略（如进入/离开时钟类应用）时重新计帧，
+         * 让“每 60 帧全刷”从新阈值生效的第一帧开始数。 */
+        s_stats.partial_since_full = 0;
+        s_stats.gc_pending = false;
+    } else if (partials == 0) {
         s_stats.gc_pending = false;      /* 0 关闭自动 GC */
     } else if (s_stats.partial_since_full >= partials) {
         s_stats.gc_pending = true;

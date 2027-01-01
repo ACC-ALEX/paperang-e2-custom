@@ -189,7 +189,7 @@ RTC_DATA_ATTR static struct {
 } s_rtc;
 static uint8_t s_no_xtal32k;           /* 缓存本机是否确认缺少外部 32.768 kHz 晶振 */
 static uint8_t s_woke_unlock;          /* 本次冷启动是否通过长按 ▶ 从锁屏深睡成功解锁 */
-static uint8_t s_woke_show_time;       /* 本次冷启动是否通过短按 ▶ 从锁屏深睡唤醒看时间 */
+static uint8_t s_woke_show_time;       /* 本次冷启动是否通过短按 ▶ / 胶囊从锁屏深睡唤醒看时间 */
 static uint8_t s_woke_charge;          /* 本次冷启动是否由插充电器 EXT1 唤醒 */
 static uint32_t s_clock_saved_unix;    /* 上次写入 /sdcard/mp/clock.bin 的时间戳 */
 static uint8_t s_lock_ok_down;         /* 浅锁屏态正在按住 ○ 键等待满 1 秒唤醒 */
@@ -327,12 +327,15 @@ static void sleep_hold_power_pins(void)
     (void)gpio_hold_en(BOARD_SD_PWR_GPIO);
 }
 
-/* 构造锁屏深睡 EXT1 唤醒掩码（定制映射：右键 ▶ GPIO6 唤醒，短按看时间、长按解锁）：
- *   - 未充电（GPIO5=高）：同时监听右键 GPIO6 与充电检测 GPIO5，插线即可唤醒；
- *   - 充电中（GPIO5=低）：仅监听右键 GPIO6，防止低电平 GPIO5 触发秒醒循环。 */
+/* 构造锁屏深睡 EXT1 唤醒掩码（定制映射）：
+ *   - 右键 ▶ GPIO6：短按看时间、长按解锁；
+ *   - 胶囊键 ▭ GPIO4：与右键短按一致，唤醒到锁屏页显示 5 秒时钟；
+ *   - 未充电（GPIO5=高）：再监听充电检测 GPIO5，插线即可唤醒；
+ *   - 充电中（GPIO5=低）：不监听 GPIO5，防止低电平触发秒醒循环。 */
 static uint64_t sleep_lock_wake_mask(void)
 {
-    uint64_t mask = (1ULL << BOARD_KEY_NEXT_GPIO);
+    uint64_t mask = (1ULL << BOARD_KEY_NEXT_GPIO) |
+                    (1ULL << BOARD_KEY_FUNC_GPIO);
     gpio_config_t chg_cfg = {
         .pin_bit_mask = 1ULL << BOARD_CHARGE_DET_GPIO,
         .mode = GPIO_MODE_INPUT,
@@ -366,6 +369,14 @@ static void __attribute__((noreturn)) enter_ext1_deep_sleep(uint64_t wake_mask)
         (void)rtc_gpio_pulldown_dis(BOARD_KEY_NEXT_GPIO);
         (void)rtc_gpio_pullup_en(BOARD_KEY_NEXT_GPIO);
     }
+    if (wake_mask & (1ULL << BOARD_KEY_FUNC_GPIO)) {
+        (void)rtc_gpio_hold_dis(BOARD_KEY_FUNC_GPIO);
+        (void)rtc_gpio_init(BOARD_KEY_FUNC_GPIO);
+        (void)rtc_gpio_set_direction(BOARD_KEY_FUNC_GPIO,
+                                     RTC_GPIO_MODE_INPUT_ONLY);
+        (void)rtc_gpio_pulldown_dis(BOARD_KEY_FUNC_GPIO);
+        (void)rtc_gpio_pullup_en(BOARD_KEY_FUNC_GPIO);
+    }
     (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
 #if SOC_PM_SUPPORT_RTC_PERIPH_PD
     /* 保持 RTC_PERIPH 供电：确保深睡期间 RTC 内部上拉真实有效，且阻止 IDF
@@ -392,8 +403,10 @@ void mp_app_early_wake_check(void)
     (void)gpio_hold_dis(BOARD_VBAT_EN_GPIO);
     (void)rtc_gpio_hold_dis(BOARD_CHARGE_DET_GPIO);
     (void)rtc_gpio_hold_dis(BOARD_KEY_NEXT_GPIO);
+    (void)rtc_gpio_hold_dis(BOARD_KEY_FUNC_GPIO);
     (void)rtc_gpio_deinit(BOARD_CHARGE_DET_GPIO);
     (void)rtc_gpio_deinit(BOARD_KEY_NEXT_GPIO);
+    (void)rtc_gpio_deinit(BOARD_KEY_FUNC_GPIO);
 
     uint32_t causes = esp_sleep_get_wakeup_causes();
     uint64_t ext1 = (causes & (1UL << ESP_SLEEP_WAKEUP_EXT1))
@@ -425,7 +438,7 @@ void mp_app_early_wake_check(void)
         (void)gpio_config(&next_cfg);
         vTaskDelay(pdMS_TO_TICKS(10));
 
-        /* 长按 ▶ 右键满 MP_WAKE_HOLD_MS：直接解锁；短按 ▶ 右键：唤醒并在锁屏页展示 5 秒时钟。 */
+        /* 长按 ▶ 右键满 MP_WAKE_HOLD_MS：直接解锁；短按 ▶ 右键或胶囊键：唤醒并在锁屏页展示 5 秒时钟。 */
         uint32_t elapsed = 0;
         uint8_t high_streak = 0;
         while (elapsed < MP_WAKE_HOLD_MS) {
@@ -1425,6 +1438,7 @@ bool mp_app_view(mp_ui_state_t *out)
     case MP_SCREEN_APPS_GRID:
     case MP_SCREEN_APP_CALENDAR:
     case MP_SCREEN_APP_CLOCK:
+    case MP_SCREEN_APP_COUNTDOWN:
     case MP_SCREEN_APP_FILES:
     case MP_SCREEN_APP_CALC:
     case MP_SCREEN_APP_STOPWATCH:
@@ -1642,6 +1656,17 @@ static void clear_restore_arm(void)
     mp_app_state.restore_key_ok = 0;
 }
 
+/* 时钟/倒计时/秒表统一按 60 帧做一次正常全刷；其余页面沿用用户设置。 */
+static void apply_screen_gc(uint8_t screen)
+{
+    uint8_t partials = (uint8_t)mp_gc_interval[mp_settings.gc_interval_idx];
+    if (screen == MP_SCREEN_APP_CLOCK || screen == MP_SCREEN_APP_COUNTDOWN ||
+        screen == MP_SCREEN_APP_STOPWATCH) {
+        partials = 60u;
+    }
+    display_set_gc(partials, 0u);
+}
+
 static void go_screen(uint8_t screen, uint8_t force_full)
 {
     if (mp_app_state.screen == MP_SCREEN_RESTORE) {
@@ -1656,6 +1681,7 @@ static void go_screen(uint8_t screen, uint8_t force_full)
     mp_app_state.charge_popup = 0;
     mp_app_state.charge_popup_until_ms = 0;
     mp_app_state.screen = screen;
+    apply_screen_gc(screen);
     mp_apps_enter(screen);
     if (screen == MP_SCREEN_ABOUT && prev_screen != MP_SCREEN_ABOUT) {
         mp_app_state.about_page = 0;  /* 每次进入关于页从第一页开始 */
@@ -3292,7 +3318,7 @@ static void on_long(uint8_t key, uint32_t now)
 /* ================================================================== *
  * 定制五键交互分发（1:1 对齐模拟器拍板规范）：
  *   - 锁屏态：短按右键=看时间(5秒自动回壁纸)，看时间时短按左键=换5款表盘，长按右键=解锁
- *   - 任意常规页：长按右键(▶)=立即锁屏
+ *   - 任意常规页：长按右键(▶)不再锁屏（已移除；锁屏改由胶囊短按等入口）
  *   - 四卡片桌面：左/右选卡片，圆键进入
  *   - 背单词：胶囊键=发音(长按切中/英)，左/右=翻例句(长按左键退出)，圆/叉=认识/不认识看解释(长按改判)
  *   - 看小说：左/右键=上一页/下一页，圆键=增大字号，叉键=缩小字号，长按圆键=书籍信息，胶囊键=退出
@@ -3461,14 +3487,6 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
             }
         }
         return true; /* 锁屏下忽略其它误触键 */
-    }
-
-    /* 2. 任意常规页面：长按右键 (▶) -> 立即锁屏展示壁纸 */
-    if (key == MP_KEY_RIGHT && is_long &&
-        mp_app_state.screen != MP_SCREEN_RESTORE &&
-        mp_app_state.screen != MP_SCREEN_LOW_BATT) {
-        lock_enter();
-        return true;
     }
 
     switch (mp_app_state.screen) {
@@ -5149,7 +5167,8 @@ static void __attribute__((noreturn)) low_batt_shutdown(void)
     s_rtc.magic = MP_RTC_MAGIC;
     s_rtc.no_xtal32k = s_no_xtal32k;
     enter_ext1_deep_sleep((1ULL << BOARD_CHARGE_DET_GPIO) |
-                          (1ULL << BOARD_KEY_NEXT_GPIO));
+                          (1ULL << BOARD_KEY_NEXT_GPIO) |
+                          (1ULL << BOARD_KEY_FUNC_GPIO));
 }
 
 static bool low_batt_triggered(const power_status_t *p)
@@ -5922,11 +5941,10 @@ void mp_app_run(void)
         if (s_clock_flash_pending && !mp_app_state.uploading &&
             !mp_app_state.debug_mode) {
             s_clock_flash_pending = 0;
-            if (display_ready()) {
-                gfx_clear(s_fb, 1);
+            /* 正常周期全刷：保留当前画面内容，不先清屏。 */
+            if (display_ready() && render() == 0) {
                 display_post(s_fb, DISPLAY_MODE_FULL);
                 display_flush_wait(2000);
-                mark_dirty();
             }
         }
 

@@ -1,10 +1,10 @@
 /* mp_apps.c — 应用网格与内置小工具。
  *
- * 8 个应用：日历 / 时钟 / 文件管理 / 单词(跳转既有 VOCAB 屏) / 计算器 /
- * 秒表 / 倒数日 / 备忘录。全部状态驻留 .bss，不占用主任务栈。
+ * 9 个应用：日历 / 时钟 / 倒计时 / 秒表 / 文件管理 / 单词(跳转既有 VOCAB 屏) /
+ * 计算器 / 倒数日 / 备忘录。全部状态驻留 .bss，不占用主任务栈。
  *
  * 约定：
- *   - 长按 ▶ 永远返回 false，交给全局锁屏；
+ *   - 长按 ▶ 不被应用消费，交给全局按键分发；
  *   - 长按 × 在应用内=退出到应用网格（网格自身=回主界面）；
  *   - 短按 ▭ 不在本模块处理（由全局拦截为锁屏）；
  *   - 文件删除只允许 /sdcard/ 下且不位于 /sdcard/mp（其余只读）。
@@ -33,7 +33,7 @@
 /* ------------------------------------------------------------------ *
  * 常量与状态
  * ------------------------------------------------------------------ */
-#define APPS_COUNT 8
+#define APPS_COUNT 9
 #define APPS_PAGE 6
 #define APPS_NAME 48
 #define APPS_PATH 96
@@ -58,12 +58,13 @@ typedef struct {
     uint8_t cal_month;
     uint8_t cal_valid;
 
-    uint8_t clk_mode;        /* 0=系统时间 1=倒计时 */
     uint8_t cd_h, cd_m, cd_s;
     uint8_t cd_field;
     uint8_t cd_running, cd_ringing;
     uint32_t cd_left_ms, cd_last_ms;
-    uint8_t clk_frames, clk_last_sec;
+    uint32_t cd_last_sec;
+
+    uint8_t clk_last_sec;
 
     uint8_t st_running;
     uint32_t st_accum_ms, st_last_ms, st_disp_ms;
@@ -94,13 +95,13 @@ typedef struct {
 static apps_state_t s;
 
 static const char *const k_app_names[APPS_COUNT] = {
-    "日历", "时钟", "文件管理", "单词", "计算器", "秒表", "倒数日", "备忘录"
+    "日历", "时钟", "倒计时", "秒表", "文件管理", "单词", "计算器", "倒数日", "备忘录"
 };
 
 static const uint8_t k_app_screens[APPS_COUNT] = {
-    MP_SCREEN_APP_CALENDAR, MP_SCREEN_APP_CLOCK, MP_SCREEN_APP_FILES,
-    MP_SCREEN_VOCAB_BOOKS, MP_SCREEN_APP_CALC, MP_SCREEN_APP_STOPWATCH,
-    MP_SCREEN_APP_COUNTDAY, MP_SCREEN_APP_MEMO
+    MP_SCREEN_APP_CALENDAR, MP_SCREEN_APP_CLOCK, MP_SCREEN_APP_COUNTDOWN,
+    MP_SCREEN_APP_STOPWATCH, MP_SCREEN_APP_FILES, MP_SCREEN_VOCAB_BOOKS,
+    MP_SCREEN_APP_CALC, MP_SCREEN_APP_COUNTDAY, MP_SCREEN_APP_MEMO
 };
 
 static const char *const k_btn[4][5] = {
@@ -381,10 +382,14 @@ static uint8_t app_index_from_screen(uint8_t screen)
             return i;
         }
     }
-    /* 背单词的三个屏都属于“单词”入口 */
+    /* 背单词的三个屏都属于“单词”入口（按当前网格顺序查表，避免写死索引）。 */
     if (screen == MP_SCREEN_VOCAB_BOOKS || screen == MP_SCREEN_VOCAB_STUDY ||
         screen == MP_SCREEN_VOCAB_SUMMARY) {
-        return 3;
+        for (uint8_t i = 0; i < APPS_COUNT; i++) {
+            if (k_app_screens[i] == MP_SCREEN_VOCAB_BOOKS) {
+                return i;
+            }
+        }
     }
     return 0;
 }
@@ -413,7 +418,9 @@ static void grid_render(uint8_t *fb, const mp_ui_state_t *st)
     uint8_t page = (uint8_t)(s.grid_sel / APPS_PAGE);
     char pg[8];
     snprintf(pg, sizeof(pg), "%u/2", (unsigned)(page + 1u));
-    mp_utf8_draw_px(fb, 242 - mp_utf8_width_px(pg, 10), 5, pg, 10, 20, 1);
+    /* 页码紧跟状态栏标题，避免与右侧电池图标重叠。 */
+    int pg_x = 8 + mp_utf8_width_px("应用", 12) + 5;
+    mp_utf8_draw_px(fb, pg_x, 4, pg, 10, 20, 1);
 
     for (uint8_t k = 0; k < APPS_PAGE; k++) {
         uint8_t id = (uint8_t)(page * APPS_PAGE + k);
@@ -489,10 +496,12 @@ static void calendar_render(uint8_t *fb, const mp_ui_state_t *st)
     snprintf(hdr, sizeof(hdr), "%d年%u月", (int)s.cal_year, (unsigned)s.cal_month);
     mp_utf8_draw_center_px(fb, 22, hdr, 12, 1);
 
+    const int colw = 20;
+    const int col0 = (MP_FB_W - 7 * colw) / 2;
     for (int c = 0; c < 7; c++) {
-        int colx = 5 + c * 34;
+        int colx = col0 + c * colw;
         int w = mp_utf8_width_px(wd[c], 10);
-        mp_utf8_draw_px(fb, colx + (34 - w) / 2, 38, wd[c], 10, 34, 1);
+        mp_utf8_draw_px(fb, colx + (colw - w) / 2, 38, wd[c], 10, colw, 1);
     }
 
     int32_t first = app_days_from_civil((int)s.cal_year, (unsigned)s.cal_month, 1u);
@@ -509,18 +518,18 @@ static void calendar_render(uint8_t *fb, const mp_ui_state_t *st)
             break;
         }
         int y = 50 + row * 8;
-        int colx = 5 + col * 34;
+        int colx = col0 + col * colw;
         char ds[4];
         snprintf(ds, sizeof(ds), "%u", day);
         int tw = mp_utf8_width_px(ds, 10);
-        int tx = colx + (34 - tw) / 2;
+        int tx = colx + (colw - tw) / 2;
         bool today = (st->year == (uint16_t)s.cal_year && st->month == s.cal_month &&
                       st->day == day);
         if (today) {
-            apps_rrect_fill(fb, colx + 17 - 7, y - 1, 14, 11, 1);
-            mp_utf8_draw_px(fb, tx, y, ds, 10, 30, 0);
+            apps_rrect_fill(fb, colx + colw / 2 - 7, y - 1, 14, 11, 1);
+            mp_utf8_draw_px(fb, tx, y, ds, 10, colw, 0);
         } else {
-            mp_utf8_draw_px(fb, tx, y, ds, 10, 30, 1);
+            mp_utf8_draw_px(fb, tx, y, ds, 10, colw, 1);
         }
     }
     apps_hint(fb, "[◀▶]换月  [×]返回");
@@ -573,12 +582,18 @@ static bool calendar_key(uint8_t key, uint8_t ev)
 }
 
 /* ------------------------------------------------------------------ *
- * 时钟（系统时间 / 倒计时）
+ * 时钟（系统时间）
  * ------------------------------------------------------------------ */
+static uint32_t cd_left_secs(void)
+{
+    /* 剩余毫秒向上取整：避免 59.9 s 被截成 58，保证每秒恰好少 1。 */
+    return (s.cd_left_ms + 999u) / 1000u;
+}
+
 static void cd_fields(uint8_t *h, uint8_t *m, uint8_t *sec)
 {
     if (s.cd_left_ms > 0) {
-        uint32_t t = s.cd_left_ms / 1000u;
+        uint32_t t = cd_left_secs();
         *h = (uint8_t)((t / 3600u) % 100u);
         *m = (uint8_t)((t / 60u) % 60u);
         *sec = (uint8_t)(t % 60u);
@@ -596,7 +611,7 @@ static void cd_fields(uint8_t *h, uint8_t *m, uint8_t *sec)
 static void cd_begin_edit(void)
 {
     if (s.cd_left_ms > 0) {
-        uint32_t t = s.cd_left_ms / 1000u;
+        uint32_t t = cd_left_secs();
         s.cd_h = (uint8_t)((t / 3600u) % 100u);
         s.cd_m = (uint8_t)((t / 60u) % 60u);
         s.cd_s = (uint8_t)(t % 60u);
@@ -607,31 +622,57 @@ static void cd_begin_edit(void)
 static void clock_render(uint8_t *fb, const mp_ui_state_t *st)
 {
     apps_status(fb, st, "时钟");
-    if (s.clk_mode == 0) {
-        app_time_t t;
-        app_time_safe(&t);
-        char ds[48];
-        const char *wdn[7] = {"一", "二", "三", "四", "五", "六", "日"};
-        unsigned wi = (t.week >= 1 && t.week <= 7) ? (t.week - 1) : 0;
-        snprintf(ds, sizeof(ds), "%d年%u月%u日 周%s", t.year, t.month, t.day, wdn[wi]);
-        mp_utf8_draw_center_px(fb, 24, ds, 12, 1);
+    app_time_t t;
+    app_time_safe(&t);
+    char ds[48];
+    const char *wdn[7] = {"一", "二", "三", "四", "五", "六", "日"};
+    unsigned wi = (t.week >= 1 && t.week <= 7) ? (t.week - 1) : 0;
+    snprintf(ds, sizeof(ds), "%d年%u月%u日 周%s", t.year, t.month, t.day, wdn[wi]);
+    mp_utf8_draw_center_px(fb, 24, ds, 12, 1);
 
-        char tm[8];
-        snprintf(tm, sizeof(tm), "%02u:%02u", t.hour, t.min);
-        int w = mp_gfx_width(&Inter_Clock_66, tm);
-        int x = (MP_FB_W - w) / 2;
-        if (x < 4) {
-            x = 4;
-        }
-        mp_gfx_text(fb, &Inter_Clock_66, x, 86, tm);
-
-        char ss[4];
-        snprintf(ss, sizeof(ss), "%02u", t.sec);
-        mp_utf8_draw_px(fb, 208, 62, ss, 12, 30, 1);
-        apps_hint(fb, "[◀▶]倒计时  长按[×]退出");
-        return;
+    char tm[8];
+    snprintf(tm, sizeof(tm), "%02u:%02u", t.hour, t.min);
+    int w = mp_gfx_width(&Inter_Clock_66, tm);
+    int x = (MP_FB_W - w) / 2;
+    if (x < 4) {
+        x = 4;
     }
+    mp_gfx_text(fb, &Inter_Clock_66, x, 86, tm);
 
+    /* 秒数靠右缘单独绘制，避开大号 HH:MM 的分钟部分。 */
+    char ss[4];
+    snprintf(ss, sizeof(ss), "%02u", t.sec);
+    int sw = mp_utf8_width_px(ss, 12);
+    int sx = MP_FB_W - 8 - sw;
+    if (sx < 0) {
+        sx = 0;
+    }
+    mp_utf8_draw_px(fb, sx, 62, ss, 12, sw, 1);
+    apps_hint(fb, "[×]退出");
+}
+
+static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
+{
+    (void)now;
+    if (ev != KEY_EV_CLICK && ev != KEY_EV_LONG) {
+        return false;
+    }
+    if (ev == KEY_EV_LONG) {
+        return false; /* 长按 ▶ 留给全局；长按 × 由 mp_apps_key 统一退出 */
+    }
+    if (key == KEY_MENU) {
+        apps_exit_to_grid(MP_SCREEN_APP_CLOCK);
+        return true;
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------ *
+ * 倒计时（独立应用，原时钟内倒计时迁出）
+ * ------------------------------------------------------------------ */
+static void countdown_render(uint8_t *fb, const mp_ui_state_t *st)
+{
+    apps_status(fb, st, "倒计时");
     uint8_t vals[3];
     cd_fields(&vals[0], &vals[1], &vals[2]);
     static const char *const lbl[3] = {"时", "分", "秒"};
@@ -670,39 +711,19 @@ static void clock_render(uint8_t *fb, const mp_ui_state_t *st)
     apps_hint(fb, "[◀▶]调 长按[○]位 [○]启停 [×]清零");
 }
 
-static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
+static bool countdown_key(uint8_t key, uint8_t ev, uint32_t now)
 {
     if (ev != KEY_EV_CLICK && ev != KEY_EV_LONG) {
         return false;
     }
-    if (s.clk_mode == 0) {
-        if (ev == KEY_EV_LONG) {
-            return false; /* 长按 ▶ 留给全局锁屏 */
-        }
-        if (key == KEY_PREV || key == KEY_NEXT) {
-            s.clk_mode = 1;
-            s.cd_field = 0;
-            mp_apps_commit();
-            return true;
-        }
-        return false;
-    }
-
-    /* 倒计时模式：长按 ◀ 回系统时间，长按 ○ 切换时/分/秒，长按 ▶ 留给全局锁屏 */
     if (ev == KEY_EV_LONG) {
-        if (key == KEY_PREV) {
-            s.clk_mode = 0;
-            mp_apps_commit();
-            return true;
-        }
         if (key == KEY_OK && !s.cd_running && !s.cd_ringing) {
             s.cd_field = (uint8_t)((s.cd_field + 1u) % 3u);
             mp_apps_commit();
             return true;
         }
-        return false;
+        return false; /* 长按 ▶ 留给全局；长按 × 由 mp_apps_key 统一退出 */
     }
-
     if (key == KEY_MENU) {
         s.cd_running = 0;
         apps_stop_ring();
@@ -711,6 +732,7 @@ static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
         s.cd_m = 0;
         s.cd_s = 0;
         s.cd_field = 0;
+        s.cd_last_sec = 0xFFFFFFFFu;
         mp_apps_commit();
         return true;
     }
@@ -731,6 +753,7 @@ static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
                 s.cd_left_ms -= el;
                 s.cd_running = 0;
             }
+            s.cd_last_sec = 0xFFFFFFFFu;
             mp_apps_commit();
             return true;
         }
@@ -742,6 +765,7 @@ static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
         s.cd_left_ms = total;
         s.cd_running = 1;
         s.cd_last_ms = now;
+        s.cd_last_sec = cd_left_secs();
         mp_apps_commit();
         return true;
     }
@@ -779,6 +803,7 @@ static bool clock_key(uint8_t key, uint8_t ev, uint32_t now)
             }
             s.cd_s = (uint8_t)v;
         }
+        s.cd_last_sec = 0xFFFFFFFFu;
         mp_apps_commit();
         return true;
     }
@@ -1854,11 +1879,11 @@ void mp_apps_init(void)
 {
     memset(&s, 0, sizeof(s));
     s.grid_sel = 0;
-    s.clk_mode = 0;
     s.cd_h = 0;
     s.cd_m = 1;
     s.cd_s = 0;
     s.cd_field = 0;
+    s.cd_last_sec = 0xFFFFFFFFu;
     s.st_last_sec = 0xFFFFFFFFu;
     s.clk_last_sec = 0xFFu;
     s.files_path[0] = '/';
@@ -1885,13 +1910,14 @@ void mp_apps_enter(uint8_t screen)
         break;
     }
     case MP_SCREEN_APP_CLOCK:
-        s.clk_mode = (s.cd_running || s.cd_ringing || s.cd_left_ms > 0) ? 1 : 0;
+        s.clk_last_sec = 0xFFu;
+        break;
+    case MP_SCREEN_APP_COUNTDOWN:
         if (!s.cd_running && !s.cd_ringing && s.cd_left_ms == 0 && s.cd_h == 0 && s.cd_m == 0 &&
             s.cd_s == 0) {
             s.cd_m = 1;
         }
-        s.clk_frames = 0;
-        s.clk_last_sec = 0xFFu;
+        s.cd_last_sec = 0xFFFFFFFFu;
         break;
     case MP_SCREEN_APP_FILES:
         app_copy(s.files_path, sizeof(s.files_path), "/");
@@ -1917,7 +1943,7 @@ void mp_apps_enter(uint8_t screen)
     default:
         break;
     }
-    if (screen != MP_SCREEN_APP_CLOCK) {
+    if (screen != MP_SCREEN_APP_COUNTDOWN) {
         apps_stop_ring();
     }
 }
@@ -1936,6 +1962,9 @@ void mp_apps_render(uint8_t *fb, const mp_ui_state_t *st)
         break;
     case MP_SCREEN_APP_CLOCK:
         clock_render(fb, st);
+        break;
+    case MP_SCREEN_APP_COUNTDOWN:
+        countdown_render(fb, st);
         break;
     case MP_SCREEN_APP_FILES:
         files_render(fb, st);
@@ -1966,7 +1995,7 @@ bool mp_apps_key(uint8_t screen, uint8_t key, uint8_t ev, uint32_t now)
         return false;
     }
     if (key == KEY_NEXT && ev == KEY_EV_LONG) {
-        return false; /* 长按 ▶ 保留给全局锁屏 */
+        return false; /* 长按 ▶ 交给全局按键分发 */
     }
     if (key == KEY_MENU && ev == KEY_EV_LONG) {
         if (screen == MP_SCREEN_APPS_GRID) {
@@ -1983,6 +2012,8 @@ bool mp_apps_key(uint8_t screen, uint8_t key, uint8_t ev, uint32_t now)
         return calendar_key(key, ev);
     case MP_SCREEN_APP_CLOCK:
         return clock_key(key, ev, now);
+    case MP_SCREEN_APP_COUNTDOWN:
+        return countdown_key(key, ev, now);
     case MP_SCREEN_APP_FILES:
         return files_key(key, ev);
     case MP_SCREEN_APP_CALC:
@@ -2008,11 +2039,19 @@ void mp_apps_tick(uint32_t now, uint8_t screen)
             s.cd_running = 0;
             s.cd_ringing = 1;
             mp_audio_beep(true);
-            if (screen == MP_SCREEN_APP_CLOCK) {
+            if (screen == MP_SCREEN_APP_COUNTDOWN) {
+                s.cd_last_sec = 0xFFFFFFFFu;
                 mp_apps_commit();
             }
         } else {
             s.cd_left_ms -= el;
+            if (screen == MP_SCREEN_APP_COUNTDOWN) {
+                uint32_t sec = cd_left_secs();
+                if (sec != s.cd_last_sec) {
+                    s.cd_last_sec = sec;
+                    mp_apps_commit();
+                }
+            }
         }
     }
     if (s.st_running) {
@@ -2029,11 +2068,6 @@ void mp_apps_tick(uint32_t now, uint8_t screen)
         app_time_t t;
         if (app_time_now(&t) && t.sec != s.clk_last_sec) {
             s.clk_last_sec = (uint8_t)t.sec;
-            s.clk_frames++;
-            if (s.clk_frames >= 60u) {
-                s.clk_frames = 0;
-                s.flash = 1;
-            }
             mp_apps_commit();
         }
     }
@@ -2052,12 +2086,15 @@ uint32_t mp_apps_next_wait(uint32_t now, uint8_t screen)
         }
     }
     if (s.cd_running) {
+        if (screen == MP_SCREEN_APP_COUNTDOWN && (w == 0 || 1000u < w)) {
+            w = 1000u;             /* 运行中每秒刷新一次显示 */
+        }
         uint32_t rem = s.cd_left_ms;
         if (rem < 20u) {
             rem = 20u;
         }
         if (w == 0 || rem < w) {
-            w = rem;
+            w = rem;               /* 无论在哪个页面，到点都要响铃 */
         }
     }
     return w;
