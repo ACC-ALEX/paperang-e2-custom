@@ -34,7 +34,8 @@ import java.util.function.BooleanSupplier;
  *
  * <p>严格对齐 firmware/e2_e2s_mp 的 Miaopaper 兼容 GATT 服务（0x221F/0x331F 与 0x1F10/0x1F1F）。
  * 常规传输只在需要操作时短连接；另有一个前台对时监听线程，在选中阅读器且无其它任务时
- * 监听设备发来的 0xDE 请求并立即写回手机时间。
+ * 监听设备发来的 0xDE 请求并立即写回手机时间。0x11/0x66 数据面使用多包无响应写流水线，
+ * 不再逐包等待 onCharacteristicWrite 回调。
  */
 @SuppressLint("MissingPermission")
 final class ReaderTransfer {
@@ -87,6 +88,11 @@ final class ReaderTransfer {
     private static final long FALLBACK_TIMEOUT_MS = 16_000;
     private static final long WINDOW_TIMEOUT_MS = 4_000;
     private static final long RECONNECT_COOLDOWN_MS = 500;
+    /* 无响应写的在途上限：让 GATT 队列持续有包，而不是每包等一次回调。 */
+    private static final int MAX_TX_INFLIGHT = 16;
+    /* 固件收包队列 64 包，12 KiB 窗口约 51 包，留出余量。 */
+    private static final int SD_WINDOW_BYTES = 12 * 1024;
+    private static final int BOOK_WINDOW_MAX_BYTES = 12 * 1024;
 
     private static volatile long lastCloseMs = 0L;
 
@@ -443,7 +449,10 @@ final class ReaderTransfer {
 
             int total = data.length;
             int chunkMax = Math.max(16, Math.min(241, s.mtu - 6));
-            int windowBytes = 8192;
+            // 固件队列深 64；12 KiB 约 51 包，留足余量。配合 16 KiB SD 写缓冲。
+            int windowBytes = SD_WINDOW_BYTES;
+            AppLog.i(TAG, "SD 上传流控 mtu=" + s.mtu + " chunkMax=" + chunkMax
+                    + " windowBytes=" + windowBytes + " inflight=" + MAX_TX_INFLIGHT);
             int sent = 0;
             int acked = 0;
             int seq = 0;
@@ -479,7 +488,7 @@ final class ReaderTransfer {
                 pkt[1] = (byte) ((seq >>> 8) & 0xFF);
                 pkt[2] = (byte) (seq & 0xFF);
                 System.arraycopy(data, sent, pkt, 3, take);
-                s.writeMain(pkt, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                s.writeMainNoRsp(pkt);
                 sent += take;
                 seq++;
 
@@ -505,6 +514,8 @@ final class ReaderTransfer {
                         ((a[4] & 0xFF) << 8) | (a[5] & 0xFF);
             }
 
+            // 无响应写是流水线提交的，先等 GATT 队列排空，再发“完成”命令。
+            s.awaitWritesDrained(5_000);
             listener.onStage("正在校验并保存…", fileName, 1f);
             s.clearNotifications();
             s.writeMain(new byte[]{(byte) OP_SD_FILE_END}, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
@@ -520,9 +531,11 @@ final class ReaderTransfer {
     private static void streamBookData(Session s, byte[] data, Listener listener) throws IOException {
         int total = data.length;
         int chunkMax = Math.max(16, Math.min(243, s.mtu - 4));
-        // 固件收包队列深 64 并配 4 KiB SD 写缓冲：将窗口放宽到 8 KiB，充分发挥 DLE/2M PHY 吞吐。
-        int windowBytes = Math.min(8192, Math.max(chunkMax * 8, chunkMax * 32));
-        AppLog.i(TAG, "传书流控参数 mtu=" + s.mtu + " chunkMax=" + chunkMax + " windowBytes=" + windowBytes);
+        // 固件收包队列深 64：将窗口放宽到约 12 KiB（48 包），充分发挥 DLE/2M PHY 吞吐。
+        int windowBytes = Math.min(BOOK_WINDOW_MAX_BYTES,
+                Math.max(chunkMax * 8, chunkMax * 48));
+        AppLog.i(TAG, "传书流控参数 mtu=" + s.mtu + " chunkMax=" + chunkMax
+                + " windowBytes=" + windowBytes + " inflight=" + MAX_TX_INFLIGHT);
 
         int sent = 0;
         int acked = 0;
@@ -556,7 +569,7 @@ final class ReaderTransfer {
             byte[] pkt = new byte[1 + take];
             pkt[0] = (byte) OP_BOOK_DATA;
             System.arraycopy(data, sent, pkt, 1, take);
-            s.writeMain(pkt, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+            s.writeMainNoRsp(pkt);
             sent += take;
 
             long now = SystemClock.elapsedRealtime();
@@ -570,7 +583,8 @@ final class ReaderTransfer {
             }
         }
 
-        // 等待末尾几包被固件写入完成（最多 1.5 s），最终以 0x12 返回为准。
+        // 先等 GATT 无响应写排空，再等待末尾水位（最多 1.5 s），最终以 0x12 返回为准。
+        s.awaitWritesDrained(3_000);
         long drainEnd = SystemClock.elapsedRealtime() + 1_500;
         while (acked < total) {
             long rem = drainEnd - SystemClock.elapsedRealtime();
@@ -817,6 +831,7 @@ final class ReaderTransfer {
         private boolean closed;
         private boolean connected;
         private boolean disconnectedAck;
+        private int txInFlight;
         int mtu = 23;
 
         void connect(Context context, BluetoothDevice device,
@@ -908,6 +923,60 @@ final class ReaderTransfer {
 
         synchronized void writeMain(byte[] payload, int writeType) throws IOException {
             perform(Stage.WRITE, IO_TIMEOUT_MS, () -> writeChr(mainChr, payload, writeType));
+        }
+
+        /**
+         * 无响应写流水线：最多允许 MAX_TX_INFLIGHT 个包在 GATT 队列中，避免逐包等待
+         * onCharacteristicWrite 把吞吐压到单包往返速度。调用方在发“完成”类命令前
+         * 必须 awaitWritesDrained()。
+         */
+        synchronized void writeMainNoRsp(byte[] payload) throws IOException {
+            checkLive();
+            if (mainChr == null) throw new IOException("设备未提供主传输通道");
+            long end = SystemClock.elapsedRealtime() + IO_TIMEOUT_MS;
+            while (txInFlight >= MAX_TX_INFLIGHT) {
+                checkLive();
+                long rem = end - SystemClock.elapsedRealtime();
+                if (rem <= 0) throw new IOException("蓝牙发送队列超时");
+                try {
+                    wait(rem);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("已取消");
+                }
+            }
+            while (true) {
+                checkLive();
+                if (writeChr(mainChr, payload, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)) {
+                    txInFlight++;
+                    return;
+                }
+                long rem = end - SystemClock.elapsedRealtime();
+                if (rem <= 0 || txInFlight == 0) {
+                    throw new IOException("蓝牙写入失败");
+                }
+                try {
+                    wait(Math.min(rem, 50L));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("已取消");
+                }
+            }
+        }
+
+        synchronized void awaitWritesDrained(long timeoutMs) throws IOException {
+            long end = SystemClock.elapsedRealtime() + timeoutMs;
+            while (txInFlight > 0) {
+                checkLive();
+                long rem = end - SystemClock.elapsedRealtime();
+                if (rem <= 0) throw new IOException("蓝牙发送排空超时");
+                try {
+                    wait(rem);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("已取消");
+                }
+            }
         }
 
         synchronized void writeRxTx(byte[] payload) throws IOException {
@@ -1024,6 +1093,7 @@ final class ReaderTransfer {
                 if (closed) return;
                 closed = true;
                 pending = null;
+                txInFlight = 0;
                 toClose = gatt;
                 notifyAll();
                 if (toClose != null && connected) {
@@ -1103,7 +1173,16 @@ final class ReaderTransfer {
             @Override
             public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
                 synchronized (Session.this) {
-                    finish(Stage.WRITE, status);
+                    if (txInFlight > 0) {
+                        txInFlight--;
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            fail(new IOException("GATT 写入失败 " + status));
+                        } else {
+                            notifyAll();
+                        }
+                    } else {
+                        finish(Stage.WRITE, status);
+                    }
                 }
             }
 

@@ -75,7 +75,7 @@
 ### 2.3 任务调度与事件驱动主循环
 
 - **`app` 主任务（8,192 B 主栈）**：全事件驱动模型。每轮循环依次抽干 BLE 请求队列（`mp_ble_req_get`）、消费全部按键事件（`input_get`）、处理延迟的确认键单击、检查 BLE 自动关闭或深睡条件、按需执行渲染提交，随后依据 `app_next_wait_ms()` 精确计算下一次定时事件间隔并在 `ulTaskNotifyTake()` 上睡眠让渡 CPU 进轻睡。阅读时长统计在翻页、锁屏、退出或关机时由 `read_time_flush()` 按单调毫秒差分精准累加，消除了每秒 1 Hz 无效唤醒。
-- **NimBLE 宿主任务**：GATT 写入回调仅将数据拷入深度为 48 的 `mp_ble_req_t` 队列并唤醒 `app` 任务（唯一的就地应答例外是 GPIO5 状态查询 `0x42..0x44`）。队列溢出按首条加每 256 条限频报错并回 `ATT INSUFFICIENT_RES`。
+- **NimBLE 宿主任务**：GATT 写入回调仅将数据拷入深度为 64 的 `mp_ble_req_t` 队列并唤醒 `app` 任务（唯一的就地应答例外是 GPIO5 状态查询 `0x42..0x44`）。队列溢出按首条加每 256 条限频报错并回 `ATT INSUFFICIENT_RES`。
 - **按键输入任务**：常规空闲期开启 GPIO 低电平硬件中断加 Light Sleep 唤醒，仅在按下与消抖期激活 20 ms 轮询，事件经长度 32 队列入队并即时通知 `app` 任务。
 - **显示刷新任务（`components/display/display.c`）**：全异步生产消费模型（`app_fb` 拷贝至 `s_pending`，`display` 任务拷至 `s_work`）。空闲定时 GC 已撤销，无待绘制帧时在 `xSemaphoreTake(s_wake, portMAX_DELAY)` 上永久挂起零唤醒；物理 SPI 刷屏期间持有 `ESP_PM_NO_LIGHT_SLEEP` 锁防止传输断频。
 

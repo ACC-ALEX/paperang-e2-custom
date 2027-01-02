@@ -88,7 +88,7 @@
 | `0x34` | 读取设置 | 无 | 6 B `[0x34][ble][sleep_idx][major][minor][patch]` | 返回蓝牙开关、自动锁屏档位下标与固件三段版本号 |
 | `0x35` | 写入设置 | `[ble][sleep_idx]` | 2 B `[0x35][st]` | 档位越界时夹回默认值 2（180 s）；即时开关蓝牙并落盘设置；若处于设置页且空闲则重绘当前页 |
 | `0x65` | 通用 SD 上传开始 | `[dir_id u8][total u32 BE][filename 1..48 B]` | 2 B `[0x65][st]` | `dir_id`：0=`/sdcard/music`、1=`/sdcard/vocab`、2=`/sdcard/vocab_audio`、3=`/sdcard/memo`、4=`/sdcard/countdays`；写入 `.up.tmp` 后原子改名 |
-| `0x66` | 通用 SD 上传分片 | `[seq u16 BE][data 1..243 B]` | 0 或 6 B `[0x66][0x00][written u32 BE]` | 8 KiB RAM 写缓冲，每 4 KiB 或末包回水位 |
+| `0x66` | 通用 SD 上传分片 | `[seq u16 BE][data 1..243 B]` | 0 或 6 B `[0x66][0x00][written u32 BE]` | 16 KiB RAM 写缓冲，每 8 KiB 或末包回水位；App 侧 12 KiB 滑窗并允许多包在途 |
 | `0x67` | 通用 SD 上传完成 | 无 | 2 B `[0x67][st]` | 刷盘并原子替换目标文件；音乐/词书完成后触发重扫 |
 | `0x40` | 调试画线 | `[y u16 BE]` | 3 B `[0x40][st][y]` | `y` 夹到 0..121，画全宽横线并进入 30 s 调试锁定态，反复收到可续期 |
 | `0x41` | 退出调试 | 无 | 2 B `[0x41][0x00]` | 退出调试锁定，返回 **时钟主页** 并全刷 |

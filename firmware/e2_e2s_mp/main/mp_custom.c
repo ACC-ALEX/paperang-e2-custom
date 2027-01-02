@@ -1501,10 +1501,10 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         return 0;
     }
 
-    /* 0x65..0x67：通用 SD 卡媒体高速上传（8 KiB RAM 写缓冲，0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio, 3=/sdcard/memo, 4=/sdcard/countdays） */
+    /* 0x65..0x67：通用 SD 卡媒体高速上传（16 KiB RAM 写缓冲，0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio, 3=/sdcard/memo, 4=/sdcard/countdays） */
     {
         static FILE *s_up_fp;
-        static uint8_t s_up_buf[8192];
+        static uint8_t s_up_buf[16384];
         static uint32_t s_up_buf_len;
         static char s_up_tmp[128];
         static char s_up_dst[128];
@@ -1554,7 +1554,7 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
             return 0;
         }
         if (op == 0x66u) {
-            /* [seq u16 BE][data 1..243B]：先写入 8 KiB RAM 缓冲，攒满再批量落盘 SD 卡 */
+            /* [seq u16 BE][data 1..243B]：先写入 16 KiB RAM 缓冲，攒满再批量落盘 SD 卡 */
             if (!s_up_fp || len <= 2u) { resp[0] = op; resp[1] = 0xFE; *resp_len = 2; return 0; }
             size_t dlen = (size_t)(len - 2u);
             if (s_up_buf_len + dlen > sizeof(s_up_buf)) {
@@ -1576,7 +1576,8 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
                 }
                 s_up_buf_len = 0;
             }
-            if ((s_up_written - s_up_last_ack) >= 4096u || s_up_written >= s_up_total) {
+            /* 每 8 KiB 回一次水位：减少通知往返，配合 App 的 12 KiB 滑窗。 */
+            if ((s_up_written - s_up_last_ack) >= 8192u || s_up_written >= s_up_total) {
                 s_up_last_ack = s_up_written;
                 resp[0] = op;
                 resp[1] = 0x00;

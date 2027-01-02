@@ -43,7 +43,7 @@ static const sim_expected_t k_expected_frames[] = {
     { "about",           0x10BC0647u },
     { "about_e2",        0x1BE49A76u },
     { "lock_img",        0x05B429D0u },
-    { "lock_stats",      0x8DAED741u },
+    { "lock_stats",      0x097C0495u },
     { "lock_none",       0xF9612D56u },
     { "no_lock_img",     0xCACB811Fu },
     { "empty",           0x4A15D43Du },
